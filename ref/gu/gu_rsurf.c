@@ -364,6 +364,8 @@ static qboolean R_PolyIsLazy( const model_t *mod, const msurface_t *surf )
 	return lp.world == mod && mod && surf - mod->surfaces < lp.numsurfs && !FBitSet( surf->flags, SURF_DRAWTURB );
 }
 
+qboolean Mod_MakeRoomFor( size_t size ); // engine/common/model.c
+
 static void *R_PolyAlloc( size_t size )
 {
 	if( size > LP_CHUNK )
@@ -381,8 +383,20 @@ static void *R_PolyAlloc( size_t size )
 	{
 		byte *chunk = lp.numchunks < LP_MAXCHUNKS ? memalign( 64, LP_CHUNK ) : NULL;
 
+		// the world comes first: models and sounds that weren't used for a while make room
+		// (without it the rest of the view isn't drawn, R_PolysForPVS)
+		if( !chunk && lp.numchunks < LP_MAXCHUNKS && Mod_MakeRoomFor( LP_CHUNK + 64 ))
+			chunk = memalign( 64, LP_CHUNK );
+
 		if( !chunk )
+		{
+			static int warned = -1; // once for each number of chunks
+
+			if( warned != lp.numchunks )
+				gEngfuncs.Con_Printf( S_WARN "%s: no memory for world polygons, %d chunks\n", __func__, lp.numchunks );
+			warned = lp.numchunks;
 			return NULL;
+		}
 
 		lp.chunk = lp.numchunks;
 		lp.chunks[lp.numchunks++] = chunk;
