@@ -1091,3 +1091,8 @@ Newest entries at the end. Plan and open work: [PLAN.md](../../PLAN.md). Search 
 - 2026-11-25: the server browser tabs (Direct/Favorites/History) could only be clicked with the mouse, so the
   PSP was stuck on Direct. mainui is now a fork (`wootbot/mainui_cpp`, branch `psp`): L/R switch the tabs
   there instead of paging the list.
+- 2026-11-25: walls looked far blurrier than their size (seen on `dis_hl`, whose textures are capped to 128 px
+  and DXT1 by `Mod_LimitTextureSize`). The GE's slope LOD mode (`gl_texture_lodfunc 2`, slope 0.3, bias -6)
+  picked small mip levels much too early and hardly ever level 0. Default is now constant level 0
+  (`gl_texture_lodfunc 1`, `gl_texture_lodbias 0`); the user confirmed it looks better. FCVAR_GLCONFIG:
+  a saved config keeps the old values.
