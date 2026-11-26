@@ -82,9 +82,6 @@ static void Mod_UnloadTextures( model_t *mod )
 	case mod_studio:
 		Mod_StudioUnloadTextures( mod->cache.data );
 		break;
-	case mod_alias:
-		Mod_AliasUnloadTextures( mod->cache.data );
-		break;
 	case mod_brush:
 		Mod_BrushUnloadTextures( mod );
 		break;
@@ -126,9 +123,6 @@ static qboolean Mod_ProcessRenderData( model_t *mod, qboolean create, const byte
 		break;
 	case mod_sprite:
 		loaded = true;
-		break;
-	case mod_alias:
-		Mod_LoadAliasModel( mod, buf, &loaded );
 		break;
 	default:
 		gEngfuncs.Host_Error( "%s: unsupported type %d\n", __func__, mod->type );

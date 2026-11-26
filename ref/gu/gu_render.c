@@ -453,7 +453,6 @@ qboolean R_Init( void )
 
 	R_InitImages();
 	R_StudioInit();
-	R_AliasInit();
 	R_ClearDecals();
 	R_ClearScene();
 

@@ -105,6 +105,15 @@ SETUP BACKENDS DEFINITIONS
 	#endif
 #endif
 
+// Quake support: alias models (IDPO .mdl), the Quake network protocol and Quake demos
+#ifndef XASH_QUAKE_COMPAT
+	#if XASH_PSP
+		#define XASH_QUAKE_COMPAT 0 // memory, Half-Life never uses them
+	#else
+		#define XASH_QUAKE_COMPAT 1
+	#endif
+#endif
+
 #if XASH_PSP
 	// renderer, menu and filesystem are linked statically, game libraries are PRX modules
 	#define XASH_LIB LIB_PSP

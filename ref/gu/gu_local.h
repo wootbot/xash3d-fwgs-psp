@@ -540,13 +540,6 @@ void Mod_StudioLoadTextures( model_t *mod, void *data );
 void Mod_StudioUnloadTextures( void *data );
 
 //
-// gu_alias.c
-//
-void Mod_LoadAliasModel( model_t *mod, const void *buffer, qboolean *loaded );
-void R_DrawAliasModel( cl_entity_t *e );
-void R_AliasInit( void );
-
-//
 // gu_warp.c
 //
 void R_AddSkyBoxSurface( msurface_t *fa );
@@ -580,8 +573,6 @@ qboolean R_SpeedsMessage( char *out, size_t size );
 int R_WorldToScreen( const vec3_t point, vec3_t screen );
 void R_ScreenToWorld( const vec3_t screen, vec3_t point );
 qboolean R_AddEntity( struct cl_entity_s *pRefEntity, int entityType );
-void Mod_UnloadAliasModel( struct model_s *mod );
-void Mod_AliasUnloadTextures( void *data );
 void R_RunViewmodelEvents( void );
 void R_DrawViewModel( void );
 void R_DecalShoot( int textureIndex, int entityIndex, int modelIndex, vec3_t pos, int flags, float scale );

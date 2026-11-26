@@ -1678,6 +1678,11 @@ void CL_PlayDemo_f( void )
 	// check for quake demos
 	if( ident != IDEMOHEADER )
 	{
+#if !XASH_QUAKE_COMPAT
+		Con_Printf( S_ERROR "%s: Quake demos aren't supported\n", filename );
+		CL_DemoAborted();
+		return;
+#else
 		int	c, neg = false;
 
 		demo.header.host_fps = host_maxfps.value;
@@ -1692,6 +1697,7 @@ void CL_PlayDemo_f( void )
 		CL_DemoStartPlayback( DEMO_QUAKE1 );
 		cls.net_protocol = PROTO_QUAKE;
 		return; // quake demo is started
+#endif // XASH_QUAKE_COMPAT
 	}
 
 	// read in the demo header

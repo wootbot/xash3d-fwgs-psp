@@ -1275,9 +1275,11 @@ static model_t *Mod_LoadModel( model_t *mod, qboolean crash )
 	case LittleLong( IDSPRITEHEADER ):
 		Mod_LoadSpriteModel( mod, buf, length, &loaded );
 		break;
+#if XASH_QUAKE_COMPAT
 	case LittleLong( IDALIASHEADER ):
 		Mod_LoadAliasModel( mod, buf, &loaded );
 		break;
+#endif
 	case LittleLong( Q1BSP_VERSION ):
 	case LittleLong( HLBSP_VERSION ):
 	case LittleLong( QBSP2_VERSION ):

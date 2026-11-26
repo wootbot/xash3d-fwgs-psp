@@ -3038,9 +3038,11 @@ static void CL_ReadNetMessage( void )
 
 	switch( cls.net_protocol )
 	{
+#if XASH_QUAKE_COMPAT
 	case PROTO_QUAKE:
 		parsefn = CL_ParseQuakeMessage;
 		break;
+#endif
 	case PROTO_GOLDSRC:
 		parsefn = CL_ParseGoldSrcServerMessage;
 		break;

@@ -990,9 +990,6 @@ static void R_DrawEntitiesOnList( void )
 				R_DrawStaticBrushGroup( tr.draw_list->solid_entities, tr.draw_list->num_solid_entities, i, solid_grouped, false );
 			else R_DrawBrushModel( RI.currententity );
 			break;
-		case mod_alias:
-			R_DrawAliasModel( RI.currententity );
-			break;
 		case mod_studio:
 			if( !solid_culled[i] )
 				R_DrawStudioModel( RI.currententity );
@@ -1081,9 +1078,6 @@ static void R_DrawEntitiesOnList( void )
 		{
 		case mod_brush:
 			R_DrawBrushModel( RI.currententity );
-			break;
-		case mod_alias:
-			R_DrawAliasModel( RI.currententity );
 			break;
 		case mod_studio:
 			if( trans_culled[i] == R_STUDIO_ME )
