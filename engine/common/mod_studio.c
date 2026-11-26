@@ -963,6 +963,14 @@ void Mod_StudioTexFile( void *buffer, fs_offset_t size )
 	mod_texfile = buffer;
 	mod_texfilesize = size;
 }
+
+// MEM_VOLATILE: the next Mod_LoadStudioModel puts its big blocks into P5 RAM
+static uint mod_studio_poolflags;
+
+void Mod_StudioPoolFlags( uint flags )
+{
+	mod_studio_poolflags = flags;
+}
 #endif
 
 const char *Mod_StudioTexName( const char *modname )
@@ -1179,7 +1187,11 @@ void Mod_LoadStudioModel( model_t *mod, void *buffer, size_t buffersize, qboolea
 	Q_snprintf( poolname, sizeof( poolname ), "^2%s^7", mod->name );
 
 	if( loaded ) *loaded = false;
+#if XASH_PSP
+	mod->mempool = Mem_AllocPoolExt( poolname, mod_studio_poolflags );
+#else
 	mod->mempool = Mem_AllocPool( poolname );
+#endif
 	mod->type = mod_studio;
 
 	studiohdr_t *phdr = R_StudioLoadHeader( mod, buffer, buffersize );

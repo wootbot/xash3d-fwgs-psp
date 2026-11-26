@@ -206,6 +206,7 @@ void PSP_VolatileInit( void );
 void PSP_VolatileShutdown( void );
 void *PSP_VolatileAlloc( size_t size );
 void PSP_VolatileFree( void *ptr );
+qboolean PSP_VolatileHasRoom( size_t size, size_t reserve );
 enum { PSP_AIO_IDLE = 0, PSP_AIO_OPENING, PSP_AIO_OPEN, PSP_AIO_READING, PSP_AIO_DONE, PSP_AIO_FAILED };
 enum { PSP_AIO_SOUNDS = 0, PSP_AIO_MODELS, PSP_AIO_SLOTS };
 int PSP_AioState( int slot );

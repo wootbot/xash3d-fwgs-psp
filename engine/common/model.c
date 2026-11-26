@@ -349,6 +349,14 @@ Loads a model into the cache
 // menu (Host_Error), not out of the game. Called by Mem_OutOfMemory.
 static model_t *mod_loading;
 static byte *mod_loading_buf;
+static poolhandle_t mod_images_pool, mod_saved_imagepool; // Mod_WarmFrom
+
+static void Mod_RestoreImagePool( void )
+{
+	if( mod_saved_imagepool )
+		host.imagepool = mod_saved_imagepool;
+	mod_saved_imagepool = 0;
+}
 
 void Mod_LoadOutOfMemory( const char *func, size_t size, const char *filename, int fileline )
 {
@@ -359,6 +367,8 @@ void Mod_LoadOutOfMemory( const char *func, size_t size, const char *filename, i
 		return;
 
 	mod_loading = NULL;
+	Mod_RestoreImagePool();
+	Mod_StudioPoolFlags( 0 );
 	Q_strncpy( name, mod->name, sizeof( name ));
 	Con_Printf( S_ERROR "%s: out of memory (alloc size %s at %s:%i) loading %s\n", func, Q_memprint( size ), filename, fileline, name );
 
@@ -505,6 +515,8 @@ client library. Loading and freeing is only done between two frames (Mod_LoadCol
 #define MOD_RETRY_TIME	1.0f
 #define MOD_MARGIN		( 1536 * 1024 )	// left for everything else, as S_RESERVE
 #define MOD_CONVERT_BLOCK	( 288 * 1024 )	// in one piece for a texture conversion (up to 256 KB) while loading
+#define MOD_VOLATILE_RESERVE	( 1024 * 1024 )	// of P5 RAM, for the short-lived buffers (files being read, level changes)
+static size_t mod_maxfile;	// the biggest model file read: its buffer must fit into P5 RAM besides models kept there
 
 // studio models don't use numleafs (here: when it was last used), numplanes
 // (here: not loaded before this time, -1 never) and numvertexes (here: KB it took
@@ -890,31 +902,59 @@ static void Mod_WarmFrom( model_t *mod, byte *buf, fs_offset_t length, byte *all
 
 	// a block for the texture conversions too: when one fails here it's a Host_Error
 	// (Mod_LoadOutOfMemory), with 2.4 MB free in pieces of < 300 KB. Not in the same
-	// one: rmk_doc (~510 KB) waited for a 572 KB one with 3 MB free, the largest 552 KB
+	// one: rmk_doc (~510 KB) waited for a 572 KB one with 3 MB free, the largest 552 KB.
+	// It stays in the heap even when the image buffers go to P5 RAM: the textures' own
+	// copies take it (without it k_slave_undead's data didn't fit after its textures)
+	//
+	// the heap gets in pieces (dis_hl: 3-4 MB free, the largest 170-500 KB): when it has
+	// no block for the file's part, that one goes to P5 RAM if the biggest model file read
+	// so far still fits there besides it, and the heap needs room for the rest only
+	const qboolean images_p5 = PSP_VolatileHasRoom( MOD_CONVERT_BLOCK, 256 * 1024 ); // freed before the next file is read
+	uint poolflags = 0;
+
 	if( !Mod_MakeRoom( cost + MOD_MARGIN, block, MOD_CONVERT_BLOCK ))
 	{
-		// try again later
-		Con_Reportf( "%s: no room for now, %s free, %s needed%s\n", mod->name, Q_memprint( PSP_HeapFree( )),
-			Q_memprint( cost + MOD_MARGIN ), Mod_HasBlocks( block, MOD_CONVERT_BLOCK ) ? "" : va( ", no blocks of %s and %s", Q_memprint( block ), Q_memprint( MOD_CONVERT_BLOCK )));
-		mod->numplanes = host.realtime + MOD_RETRY_TIME + 1.0f;
-		return;
+		if( !PSP_VolatileHasRoom( block, Q_max( MOD_VOLATILE_RESERVE, mod_maxfile ))
+			|| !Mod_MakeRoom( Q_max( cost, data ) - data + MOD_MARGIN, MOD_CONVERT_BLOCK, 0 ))
+		{
+			// try again later
+			Con_Reportf( "%s: no room for now, %s free, %s needed%s\n", mod->name, Q_memprint( PSP_HeapFree( )),
+				Q_memprint( cost + MOD_MARGIN ), Mod_HasBlocks( block, MOD_CONVERT_BLOCK ) ? "" : va( ", no blocks of %s and %s", Q_memprint( block ), Q_memprint( MOD_CONVERT_BLOCK )));
+			mod->numplanes = host.realtime + MOD_RETRY_TIME + 1.0f;
+			return;
+		}
+		poolflags = MEM_VOLATILE;
 	}
 
 	const size_t before = PSP_HeapFree();
 
-	Con_Reportf( "loading %s, %s free\n", mod->name, Q_memprint( before ));
+	Con_Reportf( "loading %s, %s free%s\n", mod->name, Q_memprint( before ), poolflags ? ", its data in P5 RAM" : "" );
 	Mem_FreePool( &mod->mempool );
 	mod->textures = NULL;
 	mod->numtextures = 0;
 	mod_loading = mod;
 	mod_loading_buf = allocated;
 
+	// the imagelib's buffers are freed before this returns (Mem_Free finds their pool by
+	// themselves): during the load they come from a pool that prefers P5 RAM
+	if( images_p5 )
+	{
+		if( !mod_images_pool )
+			mod_images_pool = Mem_AllocPoolExt( "Model Images", MEM_VOLATILE );
+		mod_saved_imagepool = host.imagepool;
+		host.imagepool = mod_images_pool;
+	}
+
 	Mod_StudioTexFile( texfile, texsize );
+	Mod_StudioPoolFlags( poolflags );
 	Mod_LoadStudioModel( mod, buf, length, &loaded );
+	Mod_StudioPoolFlags( 0 );
 	Mod_StudioTexFile( NULL, 0 );
 	if( loaded )
 		loaded = ref.dllFuncs.Mod_ProcessRenderData( mod, true, buf, length );
 	else mod->cache.data = NULL;
+
+	Mod_RestoreImagePool();
 
 	mod_loading = NULL;
 	mod_loading_buf = NULL;
@@ -1059,6 +1099,7 @@ void Mod_LoadCold( void )
 				Mem_SetSoftFail( true );
 				buffer = Mem_Malloc( host.volatilepool, size + 128 );
 				Mem_SetSoftFail( false );
+				mod_maxfile = Q_max( mod_maxfile, (size_t)size + 4096 );
 			}
 
 			if( !buffer )

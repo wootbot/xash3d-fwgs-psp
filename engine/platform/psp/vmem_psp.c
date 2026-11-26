@@ -78,6 +78,20 @@ void *PSP_VolatileAlloc( size_t size )
 	return block + VMEM_HEADER;
 }
 
+// a block of that size, with reserve bytes left for the short-lived buffers
+qboolean PSP_VolatileHasRoom( size_t size, size_t reserve )
+{
+	if( !vmem_locked || vmem_used + size + reserve + VMEM_HEADER > (size_t)vmem_size )
+		return false;
+
+	void *p = PSP_VolatileAlloc( size );
+
+	if( !p )
+		return false;
+	PSP_VolatileFree( p );
+	return true;
+}
+
 qboolean PSP_IsVolatile( const void *ptr )
 {
 	return vmem_locked && (const byte *)ptr >= (const byte *)vmem_base && (const byte *)ptr < (const byte *)vmem_base + vmem_size;
