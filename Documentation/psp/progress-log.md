@@ -1205,3 +1205,42 @@ starts with the time in ms) and TEMP counters of file opens, stats, reads and di
 - Rejoining dis_hl after playing a while: Host_Error, out of memory for the ~1 MB world node table
   (gu_rsurf.c). A same-map rejoin keeps the world, 6.5 MB free in pieces (17 MB on a fresh load).
   The table is optional (this map never fits it anyway): malloc, without it R_RecursiveWorldNode walks.
+
+## 2026-11-26: dis_hl replay: power-offs, the world going missing, enemies without memory
+
+The user recorded a playthrough of `dis_hl` with their HLTV server plugin (SevenKewp `plugins/HLTV`):
+on the PSP much of the world stopped being drawn part way and enemies were mostly invisible. Test: HLDS
+on dis_hl, the PSP connects, `cmd spectate`, rcon `.replay` (the plugin plays `hltv/dis_hl.demo`, 8:09,
+on the server with bots), `cmd follownext 0`, `cmd specmode 4` (first person). Script:
+`tools/dbg/replay_test.sh` (ignored), memory each minute, model waits (`tools/dbg/model_waits.py`).
+
+- **The PSP switched off** a few seconds after the replay started, and again while connecting to a
+  server that was replaying. `psp_crumbs <n> now` (new: from now on, not from the first drawn frame;
+  each crumb also has the free heap in KB) showed the last message parsed: `svc_director` with 30 MB
+  free. The client library's `CHudSpectator::DirectorMessage` (`DRC_CMD_MESSAGE`) unpacked the color
+  into the byte fields `r1, g1, b1` of `client_textmessage_t` through `int&`: 32-bit stores at odd
+  addresses, an address error on MIPS. SevenKewp sends HUD text this way (`UTIL_HudMessage`, channel
+  -1). Fixed in hlsdk-portable `662466cc`. Other `*(int *)&` casts in cl_dll are aligned.
+- **Client entities**: `memlist` showed 4.32 MB in `Client Edicts Zone` (the entity chunks, ~1000
+  slots at 3000 bytes, plus the 1.36 MB packet ring). 1792 bytes of each entity are the 64 entries
+  of position history: `HISTORY_MAX` is 16 on the PSP now (1656 bytes an entity, ~1.3 MB back on
+  dis_hl). The client library shares `cl_entity_t`: hlsdk `602979cc` has the same change, **old
+  client PRXs don't work with new engines**.
+- **The world going missing**: on-demand world polygons (`R_PolyAlloc`) got no 256 KB chunk once
+  models and sounds had filled the heap, and `R_PolysForPVS` stopped: the rest of the view wasn't
+  drawn. Now a failed chunk frees idle models and sounds (`Mod_MakeRoomFor`) and tries again, the
+  chunks are 128 KB (a heap in pieces), up to 40 (5 MB; one view needed more than the 14 x 256 KB),
+  and a failure is printed (`R_PolyAlloc: no memory for world polygons, N chunks`). In the last run
+  of the replay: once at the cap (40, right after connecting), 4 times at 27-31 chunks with the heap
+  exhausted.
+- **Enemies without memory** (still open): the heap keeps 3-4.5 MB free, but in blocks of 170-580 KB,
+  and a model needs its file's part in one block (rmk_barney ~535 KB, rmk_doc ~510) plus 288 KB for
+  the texture conversion. Whole replays: rmk_barney, rmk_doc, the troopers waited 2-6 minutes or
+  never loaded. When the heap has no block for the data it goes to P5 RAM now (MEM_VOLATILE model
+  pool), if the biggest model file read so far still fits there besides it (model files are read
+  into P5 RAM: when model data filled it, 1.2-1.7 MB file reads failed); the imagelib's buffers of a
+  model load use P5 RAM too. Only 2 models used it in a run. Dropping the 288 KB heap block when the
+  images go to P5 was a mistake: the textures' own copies take that block, k_slave_undead's data then
+  didn't fit, Host_Error. The block stays.
+- Numbers of the last run (after connecting 29.4 MB in use, 6.2 MB free in one block; during the
+  replay 31-34 MB in use, 2.2-4.8 MB free, largest block 260-580 KB; P5 1.4 of 4 MB in use).

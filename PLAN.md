@@ -86,6 +86,11 @@ Frame budget at 60 fps (16.7 ms) for the ceiling scene, roughly:
       60, 192 -1728 (~70), loading time, fragmented memory. Switchable lights switch (rebuilt into the
       prebuilt pages); animated styles stay frozen there.
       The red tint was a stale GE CLUT in long runs of lightmap draws (CLOAD per draw now, see the progress log).
+- [~] `dis_hl` played through (the user's HLTV replay, `tools/dbg/replay_test.sh`, 2026-11-26): the
+      power-off (client library, unaligned stores of director messages) and the world going missing
+      (on-demand polygons without memory) are fixed. **Open: enemies without memory**: the heap keeps
+      3-4.5 MB free but in blocks under ~580 KB, rmk_barney/rmk_doc/troopers wait minutes or never load.
+      Client entities are smaller (`HISTORY_MAX` 16: the client PRX must match the engine).
 - [ ] Shells, gibs, blood drips: tiny batched meshes/sprites, caps on count and lifetime.
 - [~] World: compact copies of the world surfaces for the walk and both passes (done, world
       3.7 -> 2.0 ms in fight1), and a compact BSP tree for the walk (walk ~1.2 -> 0.92 ms).
