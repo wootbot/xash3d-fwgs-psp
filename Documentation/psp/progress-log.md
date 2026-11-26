@@ -1153,3 +1153,7 @@ wanted `S_RESERVE` (2 MB) + 128 KB free, and they could only free idle sounds (a
 took 2 MB or more). Once models filled the heap no new sound fit. Now `S_RESERVE` is 1.5 MB and
 `S_MakeRoom` frees models not drawn for `MOD_IDLE_TIME` (`Mod_FreeIdleModel`) when no sound can go.
 Next play session: 0 skipped sounds, weapon sounds play.
+- 2026-11-26: mip selection tuned live with the user: constant level 0 (the 2026-11-25 default) shimmers far
+  away, slope 0.3 with bias -6 hardly ever picked level 0 next to a wall. Default now slope mode
+  (`gl_texture_lodfunc 2`), bias -6, `gl_texture_lodslope 0.1` (0.02: no small levels at all, 0.06: still
+  shimmering; each halving is one level bigger).
