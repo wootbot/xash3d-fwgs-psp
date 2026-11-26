@@ -16,10 +16,11 @@ GNU General Public License for more details.
 #include "gu_local.h"
 #include "gu_extension.h"
 
-// constant level 0: the slope mode picked the small levels far too early, level 0 hardly ever
-CVAR_DEFINE_AUTO( gl_texture_lodfunc, "2", FCVAR_GLCONFIG, "LOD func for mipmapped textures (0 auto, 1 constant, 2 slope)" );
-CVAR_DEFINE_AUTO( gl_texture_lodbias, "-6", FCVAR_GLCONFIG, "LOD bias for mipmapped textures (perfomance|quality)" );
-CVAR_DEFINE_AUTO( gl_texture_lodslope, "0.1", FCVAR_GLCONFIG, "LOD slope for mipmapped textures" );
+// the mip levels: not saved in ref_gu.cfg, a value tried there once (0.3) stayed over the
+// defaults tuned since. Each halving of the slope draws every level twice as far away
+CVAR_DEFINE_AUTO( gl_texture_lodfunc, "2", 0, "LOD func for mipmapped textures (0 auto, 1 constant, 2 slope)" );
+CVAR_DEFINE_AUTO( gl_texture_lodbias, "-6", 0, "LOD bias for mipmapped textures (perfomance|quality)" );
+CVAR_DEFINE_AUTO( gl_texture_lodslope, "0.05", 0, "LOD slope for mipmapped textures" );
 CVAR_DEFINE_AUTO( gl_texture_nearest, "0", FCVAR_GLCONFIG, "disable texture filter" );
 CVAR_DEFINE_AUTO( gl_lightmap_nearest, "0", FCVAR_GLCONFIG, "disable lightmap filter" );
 CVAR_DEFINE_AUTO( gl_keeptjunctions, "1", FCVAR_GLCONFIG, "removing tjuncs causes blinking pixels" );
