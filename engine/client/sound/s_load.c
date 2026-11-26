@@ -196,12 +196,28 @@ static qboolean S_SoundUsed( const sfx_t *sfx )
 =================
 S_FreeIdleSound
 
-the largest sound that isn't played, false if there is none
+the largest sound that isn't played, false if there is none or the loaded
+sounds take less than S_KEEP_CACHED: freeing small ones hardly helps, and they
+come back from the stick with a hitch the next time they're played
 =================
 */
+#define S_KEEP_CACHED	( 2 * 1024 * 1024 )
+
 qboolean S_FreeIdleSound( void )
 {
 	sfx_t *best = NULL;
+	size_t cached = 0;
+
+	for( int i = 1; i < s_numSfx; i++ )
+	{
+		const sfx_t *sfx = S_KnownSfx( i );
+
+		if( sfx->cache && sfx->name[0] )
+			cached += sfx->cache->size;
+	}
+
+	if( cached < S_KEEP_CACHED )
+		return false;
 
 	for( int i = 1; i < s_numSfx; i++ )
 	{

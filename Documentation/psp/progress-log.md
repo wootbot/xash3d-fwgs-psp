@@ -1107,3 +1107,8 @@ Newest entries at the end. Plan and open work: [PLAN.md](../../PLAN.md). Search 
   aren't loaded) and shadowmap pointers, no `surf` back pointer (the fullbright and detail chains link the
   surfaces), bounds as shorts rounded outwards. `dis_hl` (36k faces): map pool 12.42 -> 11.59 MB. The user
   saw no rendering change.
+- 2026-11-26: hitches while walking on `dis_hl` (~2.4 MB heap free): `Mod_MakeRoom` and `S_MakeRoom` free idle
+  sounds until there is a block of the size, with a fragmented heap that freed all of them (35 in 160 s,
+  footsteps twice) and each came back from the stick with a hitch. `S_FreeIdleSound` now frees nothing while
+  the loaded sounds take less than 2 MB. Next 100 s: 0 sounds freed, 18 refused ("no memory for now"), 9 model
+  loads; the user found it better.
