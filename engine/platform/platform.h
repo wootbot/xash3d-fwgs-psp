@@ -211,6 +211,7 @@ int PSP_AioState( void );
 int PSP_AioSize( void );
 qboolean PSP_AioOpen( const char *path );
 void PSP_AioRead( void *buffer );
+void PSP_AioReadEnds( void *buffer, int head, int tail );
 void PSP_AioReset( void );
 qboolean PSP_IsVolatile( const void *ptr );
 void PSP_VolatileInfo( size_t *used, int *blocks, size_t *total );

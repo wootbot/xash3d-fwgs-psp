@@ -1112,3 +1112,17 @@ Newest entries at the end. Plan and open work: [PLAN.md](../../PLAN.md). Search 
   footsteps twice) and each came back from the stick with a hitch. `S_FreeIdleSound` now frees nothing while
   the loaded sounds take less than 2 MB. Next 100 s: 0 sounds freed, 18 refused ("no memory for now"), 9 model
   loads; the user found it better.
+- 2026-11-26: big and many sounds (`dis_hl`: `rngremake` alone has 12.8 MB of WAVs, the ambient loops 0.6-1.7 MB
+  each, refused with ~2.4 MB heap free). `engine/platform/psp/sndcache_psp.c`:
+  - WAV files over `s_streamsize` KB (256) play from the stick: the AIO thread reads the first 8 KB and the last
+    4 KB, `S_StreamProbe` reads the header the way `Sound_LoadWAV` does (it gives up when a chunk header is
+    elsewhere, then the file loads as before: 11 of 2,532 test files). A playing channel gets one of 4 slots
+    with a 64 KB ring that a thread fills; the mixer reads it like a sound in memory (positions counted from the
+    channel's start). A looping stream that isn't heard for 2 s gives its slot back and starts again from there.
+  - mono sounds are kept as IMA ADPCM (`s_adpcm 1`): blocks of 256 samples with the exact predictor, decoded
+    by the mixer (on the ME) 2048 samples at most at once. A quarter of 16 bit, half of 8 bit; 16-37 dB SNR on
+    real sounds (sharp ones the lowest).
+  - checked on the PC with ASan/UBSan: random decode ranges against a full decode, the probe against a
+    reference parser of the whole file (2,532 WAVs), the ring byte by byte over loop and ring wraps with a
+    lagging thread. On the PSP `hangar_loop.wav` (1.59 MB) and `compmoan_loop.wav` stream; 15 sounds took
+    117 KB. The user heard no problem.

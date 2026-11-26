@@ -33,6 +33,7 @@ static struct
 	SceUID		fd;
 	int		size;
 	byte		*buffer;
+	int		head, tail;	// PSP_AioReadEnds: bytes from the start and the end, 0 for all
 } aio = { -1, -1 };
 
 static int PSP_AioThread( SceSize args, void *argp )
@@ -52,6 +53,19 @@ static int PSP_AioThread( SceSize args, void *argp )
 			aio.size = sceIoLseek32( aio.fd, 0, PSP_SEEK_END );
 			sceIoLseek32( aio.fd, 0, PSP_SEEK_SET );
 			aio.state = PSP_AIO_OPEN;
+		}
+		else if( aio.state == PSP_AIO_READING && aio.head )
+		{
+			int n = sceIoRead( aio.fd, aio.buffer, aio.head );
+			qboolean ok = n == aio.head;
+
+			if( ok && sceIoLseek32( aio.fd, aio.size - aio.tail, PSP_SEEK_SET ) >= 0 )
+				ok = sceIoRead( aio.fd, aio.buffer + (( aio.head + 63 ) & ~63 ), aio.tail ) == aio.tail;
+			else ok = false;
+
+			sceIoClose( aio.fd );
+			aio.fd = -1;
+			aio.state = ok ? PSP_AIO_DONE : PSP_AIO_FAILED;
 		}
 		else if( aio.state == PSP_AIO_READING )
 		{
@@ -135,6 +149,21 @@ void PSP_AioRead( void *buffer )
 		return;
 
 	aio.buffer = buffer;
+	aio.head = aio.tail = 0;
+	aio.state = PSP_AIO_READING;
+	sceKernelSignalSema( aio.sema, 1 );
+}
+
+// PSP_AIO_OPEN: head bytes from the start into buffer, tail bytes from the end after
+// them (from the next cache line on); both no more than the file
+void PSP_AioReadEnds( void *buffer, int head, int tail )
+{
+	if( aio.state != PSP_AIO_OPEN || head <= 0 || tail <= 0 || head > aio.size || tail > aio.size )
+		return;
+
+	aio.buffer = buffer;
+	aio.head = head;
+	aio.tail = tail;
 	aio.state = PSP_AIO_READING;
 	sceKernelSignalSema( aio.sema, 1 );
 }

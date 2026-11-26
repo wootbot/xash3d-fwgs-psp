@@ -87,6 +87,9 @@ float S_GetMusicVolume( void );
 // s_main.c
 //
 int S_RetrieveAudioSamples( const wavdata_t *source, const void **output_buffer, int start_position, int num_samples, qboolean enable_looping );
+#if XASH_PSP
+int S_RetrieveAudioPosition( const wavdata_t *source, int *start_position, int num_samples, qboolean enable_looping );
+#endif
 void S_FreeChannel( channel_t *ch );
 
 //

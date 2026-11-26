@@ -18,6 +18,7 @@ GNU General Public License for more details.
 #include "client.h"
 #if XASH_PSP
 #include "platform/platform.h"
+#include "platform/psp/sndcache_psp.h"
 #include <psputils.h>
 #endif
 
@@ -438,7 +439,7 @@ CVAR_DEFINE_AUTO( s_mixme, "1", 0, "mix sounds on the Media Engine" );
 
 typedef struct
 {
-	const void	*audio;
+	const void	*audio;		// or the ADPCM blocks
 	int		offset;
 	int		pvol[2];
 	uint32_t	frac;
@@ -447,6 +448,9 @@ typedef struct
 	byte		channels;
 	byte		width;
 	int		lerp;
+	uint32_t	src_start;	// ADPCM: the samples to decode
+	short		src_count;
+	byte		adpcm;
 } s_mixop_t;
 
 #define S_ME_MAXOPS 256
@@ -471,8 +475,11 @@ static struct
 	portable_samplepair_t	room[PAINTBUFFER_SIZE + 8] __attribute__(( aligned( 64 ))); // whole cache lines
 	short			out16[PAINTBUFFER_SIZE * 2] __attribute__(( aligned( 64 ))); // the ME's output
 	s_mejob_t		job __attribute__(( aligned( 64 )));
+	int16_t			scratch[S_ADPCM_RUN] __attribute__(( aligned( 64 ))); // the ME decodes ADPCM here
 	byte			pad[64] __attribute__(( aligned( 64 ))); // nothing else in job's line
 } s_me __attribute__(( aligned( 64 )));
+
+static int16_t s_adpcm_scratch[S_ADPCM_RUN]; // the main CPU's
 
 static int s_me_numops;
 static qboolean s_mix_defer; // set around the normal channels when the ME is used
@@ -529,8 +536,40 @@ static int S_MixChannelToBuffer( portable_samplepair_t *pbuf, channel_t *chan, i
 	if( num_samples <= 0 )
 		return 0;
 
+	// a big sound from the stick: a slot when it starts playing, chan->sample is
+	// counted from there on (see sndcache_psp.h)
+	s_stream_t *stream = NULL;
+	if( wav->type == WF_PSPSTREAM )
+	{
+		stream = (s_stream_t *)chan->engine_reserved[0];
+		if( !stream )
+		{
+			const qboolean loop = FBitSet( chan->flags, FL_CHAN_USE_LOOP ) && FBitSet( wav->flags, SOUND_LOOPED );
+			const uint start = chan->sample > 0.0 ? (uint)chan->sample : 0;
+
+			if( !loop && start >= wav->samples )
+			{
+				SetBits( chan->flags, FL_CHAN_FINISHED );
+				return 0;
+			}
+
+			// all slots in use, or no memory: later
+			if( !( stream = S_StreamOpen( wav, start, loop )))
+				return 0;
+
+			chan->engine_reserved[0] = (uintptr_t)stream;
+			chan->sample = 0.0;
+		}
+	}
+
 	uint32_t pos, frac;
 	S_DoubleToFixed( chan->sample, &pos, &frac );
+
+	if( stream )
+		S_StreamMark( stream, pos );
+
+	// the stream's thread hasn't read that far yet: it goes on next time
+	qboolean starved = false;
 
 	// linear interpolation needs one sample of lookahead beyond the last read position
 	const int lookahead = s_lerping.value ? 1 : 0;
@@ -544,7 +583,30 @@ static int S_MixChannelToBuffer( portable_samplepair_t *pbuf, channel_t *chan, i
 
 		// get sample pointer and also amount of samples available
 		const void *audio = NULL;
-		int available = S_RetrieveAudioSamples( wav, &audio, pos, request_num_samples, FBitSet( chan->flags, FL_CHAN_USE_LOOP ));
+		qboolean adpcm = false;
+		int src_start = 0;
+		int available;
+
+		if( stream )
+		{
+			qboolean eof;
+
+			available = S_StreamSamples( stream, pos, request_num_samples, &audio, &eof );
+			if( !available && !eof )
+			{
+				starved = true;
+				break;
+			}
+		}
+		else if( wav->type == WF_PSPADPCM )
+		{
+			// decoded S_ADPCM_RUN at most at once
+			src_start = pos;
+			available = S_RetrieveAudioPosition( wav, &src_start, Q_min( request_num_samples, S_ADPCM_RUN ), FBitSet( chan->flags, FL_CHAN_USE_LOOP ));
+			audio = wav->buffer;
+			adpcm = true;
+		}
+		else available = S_RetrieveAudioSamples( wav, &audio, pos, request_num_samples, FBitSet( chan->flags, FL_CHAN_USE_LOOP ));
 
 		// no samples available, exit
 		if( !available )
@@ -597,9 +659,19 @@ static int S_MixChannelToBuffer( portable_samplepair_t *pbuf, channel_t *chan, i
 			op->channels = wav->channels;
 			op->width = wav->width;
 			op->lerp = lerp;
+			op->src_start = src_start;
+			op->src_count = available;
+			op->adpcm = adpcm;
 		}
 		else
+		{
+			if( adpcm )
+			{
+				S_AdpcmDecode( audio, src_start, available, s_adpcm_scratch );
+				audio = s_adpcm_scratch;
+			}
 			S_MixAudio( pbuf + offset, pvol, audio, wav->channels, wav->width, frac, read_step, out_count, lerp );
+		}
 
 		S_FixedAdvance( &pos, &frac, pos_step, out_count );
 		offset += out_count;
@@ -609,11 +681,46 @@ static int S_MixChannelToBuffer( portable_samplepair_t *pbuf, channel_t *chan, i
 	chan->sample = S_FixedToDouble( pos, frac );
 
 	// samples couldn't be retrieved, mark as finished
-	if( num_samples > 0 )
+	if( num_samples > 0 && !starved )
 		SetBits( chan->flags, FL_CHAN_FINISHED );
 
 	// total amount of samples mixed
 	return offset - initial_offset;
+}
+
+// a looping stream that isn't heard for a while gives its slot up, it starts
+// again from where it was (see S_MixChannelToBuffer)
+#define S_STREAM_IDLE	20	// tenths of a second
+
+static void S_StreamIdle( channel_t *ch, qboolean audible )
+{
+	s_stream_t *stream = (s_stream_t *)ch->engine_reserved[0];
+	uint32_t pos, frac;
+
+	if( !stream )
+		return;
+
+	if( audible )
+	{
+		ch->engine_reserved[1] = 0;
+		return;
+	}
+
+	const uintptr_t now = (uintptr_t)( host.realtime * 10.0 ) + 1;
+
+	if( !ch->engine_reserved[1] )
+	{
+		ch->engine_reserved[1] = now;
+		return;
+	}
+
+	if( now - ch->engine_reserved[1] < S_STREAM_IDLE )
+		return;
+
+	S_DoubleToFixed( ch->sample, &pos, &frac );
+	ch->sample = S_StreamSoundPosition( stream, pos );
+	S_StreamClose( stream );
+	ch->engine_reserved[0] = ch->engine_reserved[1] = 0;
 }
 #else // !XASH_PSP
 typedef double s_pitch_t;
@@ -861,6 +968,10 @@ static int S_MixNormalChannelsToRoombuffer( portable_samplepair_t *dst, int end 
 			ch->inauduble_free_time = 0.0f;
 		}
 
+#if XASH_PSP
+		S_StreamIdle( ch, ch->leftvol >= 8 || ch->rightvol >= 8 );
+#endif
+
 		// if the sound is unaudible, skip it
 		// if it's also not looping, free it
 		if( ch->leftvol < 8 && ch->rightvol < 8 )
@@ -1066,8 +1177,15 @@ static void S_MeMixJob( void *arg )
 	for( int i = 0; i < job->num_ops; i++ )
 	{
 		const s_mixop_t *op = &job->ops[i];
+		const void *audio = op->audio;
 
-		S_MixAudio( out + op->offset, op->pvol, op->audio, op->channels, op->width, op->frac, op->step, op->count, op->lerp );
+		if( op->adpcm )
+		{
+			S_AdpcmDecode( audio, op->src_start, op->src_count, s_me.scratch );
+			audio = s_me.scratch;
+		}
+
+		S_MixAudio( out + op->offset, op->pvol, audio, op->channels, op->width, op->frac, op->step, op->count, op->lerp );
 	}
 
 	if( job->dsp )

@@ -15,6 +15,9 @@ GNU General Public License for more details.
 
 #include "common.h"
 #include "sound.h"
+#if XASH_PSP
+#include "platform/psp/sndcache_psp.h"
+#endif
 #include "client.h"
 #include "const.h"
 
@@ -60,6 +63,19 @@ void SND_MoveMouth16( mouth_t *mouth, int pos, const wavdata_t *sc, int count, q
 {
 	const int16_t *pdata = NULL;
 
+#if XASH_PSP
+	static int16_t decoded[S_ADPCM_RUN];
+
+	if( sc->type == WF_PSPADPCM )
+	{
+		count = S_RetrieveAudioPosition( sc, &pos, Q_min( count, S_ADPCM_RUN ), use_loop );
+		if( count <= 0 )
+			return;
+		S_AdpcmDecode( sc->buffer, pos, count, decoded );
+		pdata = decoded;
+	}
+	else
+#endif
 	count = S_RetrieveAudioSamples( sc, (const void **)&pdata, pos, count, use_loop );
 	if( pdata == NULL ) return;
 

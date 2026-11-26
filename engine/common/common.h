@@ -549,6 +549,10 @@ typedef enum sndformat_e
 	WF_MPGDATA,
 	WF_VORBISDATA,
 	WF_OPUSDATA,
+#if XASH_PSP
+	WF_PSPADPCM,	// IMA ADPCM, see sndcache_psp.h
+	WF_PSPSTREAM,	// read from the file while it plays
+#endif
 	WF_TOTALCOUNT,	// must be last
 } sndformat_t;
 

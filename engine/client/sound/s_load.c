@@ -16,6 +16,13 @@ GNU General Public License for more details.
 #include "common.h"
 #include "client.h"
 #include "sound.h"
+#if XASH_PSP
+#include "platform/psp/sndcache_psp.h"
+#include <unistd.h>
+
+CVAR_DEFINE_AUTO( s_adpcm, "1", FCVAR_ARCHIVE, "keep mono sounds as IMA ADPCM, a quarter of 16 bit (sounds loaded from then on)" );
+CVAR_DEFINE_AUTO( s_streamsize, "256", FCVAR_ARCHIVE, "WAV files bigger than this many KB play from the memory stick (0 = none)" );
+#endif
 
 // during registration it is possible to have more sounds
 // than could actually be referenced during gameplay,
@@ -119,12 +126,30 @@ static wavdata_t *S_CreateDefaultSound( void )
 
 static wavdata_t *S_ProcessSound( wavdata_t *sc )
 {
+#if XASH_PSP
+	if( sc->type == WF_PSPSTREAM )
+		return sc; // the mixer steps through any rate
+#endif
 	if( sc->rate < SOUND_11k ) // some bad sounds
 		Sound_Process( &sc, SOUND_11k, sc->width, sc->channels, SOUND_RESAMPLE );
 	else if( sc->rate > SOUND_11k && sc->rate < SOUND_22k ) // some bad sounds
 		Sound_Process( &sc, SOUND_22k, sc->width, sc->channels, SOUND_RESAMPLE );
 	else if( sc->rate > SOUND_22k && sc->rate != SOUND_44k ) // some bad sounds
 		Sound_Process( &sc, SOUND_44k, sc->width, sc->channels, SOUND_RESAMPLE );
+
+#if XASH_PSP
+	if( s_adpcm.value && sc->type == WF_PCMDATA && sc->channels == 1 )
+	{
+		wavdata_t *adpcm = S_AdpcmEncode( sc, sndpool );
+
+		// or it stays PCM
+		if( adpcm )
+		{
+			FS_FreeSound( sc );
+			sc = adpcm;
+		}
+	}
+#endif
 
 	return sc;
 }
@@ -353,6 +378,9 @@ static struct
 	uint	head, tail;
 	byte	*buffer;
 	string	path;	// of the one being read, as FS_LoadSound wants it
+	char	fullpath[256];	// for the stream thread
+	qboolean	probing;	// only the ends of a big WAV file are read
+	qboolean	nostream;	// it can't be streamed: all of it
 } s_loadq;
 
 qboolean S_SoundPending( const sfx_t *sfx )
@@ -388,7 +416,7 @@ qboolean S_RequestSound( sfx_t *sfx )
 	return true;
 }
 
-// the sounds they're for go, or the files
+// the sounds they're for go, or the files; and the streams
 static void S_LoadCancel( void )
 {
 	PSP_AioReset();
@@ -396,6 +424,50 @@ static void S_LoadCancel( void )
 		Mem_Free( s_loadq.buffer );
 	s_loadq.buffer = NULL;
 	s_loadq.head = s_loadq.tail = 0;
+	s_loadq.probing = s_loadq.nostream = false;
+
+	for( int i = 0; snd.channels && i < snd.max_channels; i++ )
+	{
+		channel_t *ch = &snd.channels[i];
+
+		// from the start again, if they play on
+		if( ch->engine_reserved[0] )
+		{
+			S_StreamClose( (s_stream_t *)ch->engine_reserved[0] );
+			ch->engine_reserved[0] = 0;
+			ch->sample = 0.0;
+		}
+	}
+	S_StreamShutdown();
+}
+
+// the next one in the queue
+static void S_LoadNext( void )
+{
+	PSP_AioReset();
+	if( s_loadq.buffer )
+		Mem_Free( s_loadq.buffer );
+	s_loadq.buffer = NULL;
+	s_loadq.probing = s_loadq.nostream = false;
+	s_loadq.head++;
+}
+
+// the same one again, all of it this time
+static void S_LoadAgain( void )
+{
+	PSP_AioReset();
+	if( s_loadq.buffer )
+		Mem_Free( s_loadq.buffer );
+	s_loadq.buffer = NULL;
+	s_loadq.probing = false;
+	s_loadq.nostream = true;
+}
+
+// big WAV files are streamed
+static qboolean S_StreamIt( const char *path, int size )
+{
+	return s_streamsize.value > 0 && size > s_streamsize.value * 1024 && size > S_STREAM_HEAD + S_STREAM_TAIL
+		&& !Q_stricmp( COM_FileExtension( path ), "wav" );
 }
 
 // a file of the sound on the stick
@@ -430,6 +502,8 @@ void S_LoadThink( void )
 {
 	string diskpath;
 
+	S_StreamThink();
+
 	if( s_loadq.head == s_loadq.tail )
 		return;
 
@@ -441,7 +515,7 @@ void S_LoadThink( void )
 	case PSP_AIO_IDLE:
 		if( !wanted )
 		{
-			s_loadq.head++;
+			S_LoadNext();
 			return;
 		}
 
@@ -449,10 +523,36 @@ void S_LoadThink( void )
 		if( !S_LoadPath( sfx->name, diskpath ) || !PSP_AioOpen( diskpath ))
 		{
 			s_loadq.head++;
+			s_loadq.nostream = false;
 			S_LoadSound( sfx );
+			return;
+		}
+
+		// the way the AIO thread opens it, the stream thread too
+		{
+			char cwd[MAX_SYSPATH];
+
+			if( !Q_strchr( diskpath, ':' ) && getcwd( cwd, sizeof( cwd )))
+				Q_snprintf( s_loadq.fullpath, sizeof( s_loadq.fullpath ), "%s/%s", cwd, diskpath );
+			else Q_strncpy( s_loadq.fullpath, diskpath, sizeof( s_loadq.fullpath ));
 		}
 		return;
 	case PSP_AIO_OPEN:
+		// only the header: the samples stay on the stick
+		if( wanted && !s_loadq.nostream && S_StreamIt( s_loadq.path, PSP_AioSize( )))
+		{
+			Mem_SetSoftFail( true );
+			s_loadq.buffer = Mem_Malloc( host.volatilepool, S_STREAM_HEAD + S_STREAM_TAIL + 192 );
+			Mem_SetSoftFail( false );
+
+			if( s_loadq.buffer )
+			{
+				s_loadq.probing = true;
+				PSP_AioReadEnds( S_LOAD_ALIGNED( s_loadq.buffer ), S_STREAM_HEAD, S_STREAM_TAIL );
+				return;
+			}
+		}
+
 		Mem_SetSoftFail( true );
 		// the file in P5 RAM, if it fits there
 		if( wanted && PSP_AioSize() > 0 )
@@ -471,7 +571,22 @@ void S_LoadThink( void )
 		}
 		break; // no memory, no sound this time
 	case PSP_AIO_DONE:
-		if( wanted )
+		if( wanted && s_loadq.probing )
+		{
+			const byte *head = S_LOAD_ALIGNED( s_loadq.buffer );
+			wavdata_t *sc = S_StreamProbe( s_loadq.fullpath, head, S_STREAM_HEAD,
+				head + (( S_STREAM_HEAD + 63 ) & ~63 ), S_STREAM_TAIL, PSP_AioSize(), sndpool );
+
+			if( !sc )
+			{
+				S_LoadAgain();
+				return;
+			}
+
+			Con_Reportf( "%s: streamed, %s\n", sfx->name, Q_memprint( PSP_AioSize( )));
+			sfx->cache = sc;
+		}
+		else if( wanted )
 		{
 			string name;
 			wavdata_t *sc;
@@ -485,6 +600,11 @@ void S_LoadThink( void )
 		}
 		break;
 	case PSP_AIO_FAILED:
+		if( wanted && s_loadq.probing )
+		{
+			S_LoadAgain();
+			return;
+		}
 		if( wanted )
 			sfx->cache = S_ProcessSound( S_CreateDefaultSound( ));
 		break;
@@ -492,11 +612,7 @@ void S_LoadThink( void )
 		return;
 	}
 
-	PSP_AioReset();
-	if( s_loadq.buffer )
-		Mem_Free( s_loadq.buffer );
-	s_loadq.buffer = NULL;
-	s_loadq.head++;
+	S_LoadNext();
 }
 #endif
 

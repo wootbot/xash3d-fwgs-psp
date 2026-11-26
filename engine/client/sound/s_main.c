@@ -19,6 +19,9 @@ GNU General Public License for more details.
 #include "con_nprint.h"
 #include "pm_local.h"
 #include "platform/platform.h"
+#if XASH_PSP
+#include "platform/psp/sndcache_psp.h"
+#endif
 
 // structure used for fading in and out client sound volume.
 struct
@@ -82,8 +85,23 @@ static int S_AdjustLoopedSamplePosition( const wavdata_t *source, int current_sa
 	return current_sample;
 }
 
+#if XASH_PSP
+// how many samples there are from the position on, which is wrapped at the loop
+int S_RetrieveAudioPosition( const wavdata_t *source, int *start_position, int num_samples, qboolean enable_looping )
+{
+	*start_position = S_AdjustLoopedSamplePosition( source, *start_position, enable_looping );
+	return Q_max( 0, Q_min( num_samples, (int)source->samples - *start_position ));
+}
+#endif
+
 int S_RetrieveAudioSamples( const wavdata_t *source, const void **output_buffer, int start_position, int num_samples, qboolean enable_looping )
 {
+#if XASH_PSP
+	// not in memory as samples: the mixer and the mouth decode them
+	if( source->type == WF_PSPADPCM || source->type == WF_PSPSTREAM )
+		return 0;
+#endif
+
 	// handle looping
 	start_position = S_AdjustLoopedSamplePosition( source, start_position, enable_looping );
 
@@ -190,6 +208,12 @@ void S_FreeChannel( channel_t *ch )
 	// free the currently loaded word's audio cache before nuking the channel
 	if( ch->words )
 		VOX_FreeWord( ch );
+
+#if XASH_PSP
+	if( ch->engine_reserved[0] )
+		S_StreamClose( (s_stream_t *)ch->engine_reserved[0] );
+	ch->engine_reserved[0] = ch->engine_reserved[1] = 0;
+#endif
 
 	ch->sfx = NULL;
 	ch->name[0] = '\0';
@@ -673,6 +697,10 @@ void S_StartSound( const vec3_t pos, int ent, int chan, sound_t handle, float fv
 	}
 
 	// spatialize
+#if XASH_PSP
+	if( target_chan->engine_reserved[0] ) // a stream it took over
+		S_StreamClose( (s_stream_t *)target_chan->engine_reserved[0] );
+#endif
 	memset( target_chan, 0, sizeof( *target_chan ));
 
 	VectorCopy( pos, target_chan->origin );
@@ -789,6 +817,10 @@ void S_RestoreSound( const vec3_t pos, int ent, int chan, sound_t handle, float 
 	}
 
 	// spatialize
+#if XASH_PSP
+	if( target_chan->engine_reserved[0] ) // a stream it took over
+		S_StreamClose( (s_stream_t *)target_chan->engine_reserved[0] );
+#endif
 	memset( target_chan, 0, sizeof( *target_chan ));
 
 	VectorCopy( pos, target_chan->origin );
@@ -2087,6 +2119,7 @@ qboolean S_Init( void )
 #endif
 #if XASH_PSP
 	Cvar_RegisterVariable( &s_async );
+	{ extern convar_t s_adpcm, s_streamsize; Cvar_RegisterVariable( &s_adpcm ); Cvar_RegisterVariable( &s_streamsize ); }
 #endif
 	Cvar_RegisterVariable( &s_show );
 	Cvar_RegisterVariable( &s_lerping );
