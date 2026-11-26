@@ -528,7 +528,8 @@ static size_t Mod_StudioCost( const studiohdr_t *hdr, size_t filesize )
 	return data + data / 2 + ( hdr->numtextures > 0 ? Q_min( pixels, 192 * 1024 ) : 192 * 1024 );
 }
 
-static qboolean Mod_StudioHeader( const char *name, studiohdr_t *hdr, fs_offset_t *filesize, int *bodies )
+// keep: the file stays open for the one who loads it next, opening one on the stick takes ~15 ms
+static qboolean Mod_StudioHeader( const char *name, studiohdr_t *hdr, fs_offset_t *filesize, int *bodies, file_t **keep )
 {
 	file_t *f = FS_Open( name, "rb", false );
 	qboolean ok;
@@ -558,7 +559,9 @@ static qboolean Mod_StudioHeader( const char *name, studiohdr_t *hdr, fs_offset_
 		*bodies = count;
 	}
 
-	FS_Close( f );
+	if( ok && keep )
+		*keep = f;
+	else FS_Close( f );
 	return ok;
 }
 
@@ -610,8 +613,97 @@ void Mod_EndPrecache( void )
 	mod_reserve = 0;
 }
 
-// leave it on the stick for now?
-static qboolean Mod_KeepCold( model_t *mod, const char *name )
+// FS_LoadFileToPool for a file that is open already
+static byte *Mod_LoadOpenFile( poolhandle_t pool, file_t *f, fs_offset_t *length )
+{
+	const fs_offset_t size = FS_FileLength( f );
+	byte *buf = FS_Seek( f, 0, SEEK_SET ) < 0 ? NULL : Mem_Malloc( pool, size + 1 );
+
+	*length = 0;
+	if( !buf || FS_Read( f, buf, size ) != size )
+	{
+		if( buf )
+			Mem_Free( buf );
+		return NULL;
+	}
+
+	buf[size] = 0;
+	*length = size;
+	return buf;
+}
+
+/*
+Mod_StudioHullBounds reads the vertices and the first sequence's animation: the
+texture pixels after them are most of a big model (studiomdl writes them last).
+Only what comes before them, if all it reads is in there
+*/
+static byte *Mod_LoadStudioBoundsPart( file_t *f, const studiohdr_t *hdr, fs_offset_t filesize )
+{
+	const fs_offset_t limit = hdr->texturedataindex;
+	byte *buf;
+
+	if( hdr->numtextures <= 0 || limit <= (fs_offset_t)sizeof( *hdr ) || limit >= filesize )
+		return NULL;
+
+	if( FS_Seek( f, 0, SEEK_SET ) < 0 || !( buf = Mem_Malloc( host.volatilepool, limit )))
+		return NULL;
+
+	if( FS_Read( f, buf, limit ) != limit )
+	{
+		Mem_Free( buf );
+		return NULL;
+	}
+
+#define IN_PART( ofs, size ) ( (fs_offset_t)( ofs ) >= 0 && (fs_offset_t)( size ) >= 0 && (fs_offset_t)( ofs ) + (fs_offset_t)( size ) <= limit )
+	const studiohdr_t *h = (const studiohdr_t *)buf;
+	qboolean ok = IN_PART( h->bodypartindex, h->numbodyparts * sizeof( mstudiobodyparts_t ))
+		&& IN_PART( h->boneindex, h->numbones * sizeof( mstudiobone_t ))
+		&& ( h->numseq <= 0 || IN_PART( h->seqindex, sizeof( mstudioseqdesc_t )));
+
+	for( int i = 0; ok && i < h->numbodyparts; i++ )
+	{
+		const mstudiobodyparts_t *part = (const mstudiobodyparts_t *)( buf + h->bodypartindex ) + i;
+
+		ok = IN_PART( part->modelindex, part->nummodels * sizeof( mstudiomodel_t ));
+		for( int j = 0; ok && j < part->nummodels; j++ )
+		{
+			const mstudiomodel_t *m = (const mstudiomodel_t *)( buf + part->modelindex ) + j;
+
+			ok = IN_PART( m->vertindex, m->numverts * sizeof( vec3_t ));
+		}
+	}
+
+	if( ok && h->numseq > 0 )
+	{
+		const mstudioseqdesc_t *seq = (const mstudioseqdesc_t *)( buf + h->seqindex );
+
+		if( seq->seqgroup == 0 )
+		{
+			ok = IN_PART( seq->animindex, h->numbones * sizeof( mstudioanim_t ));
+
+			// the values the offsets point at start in it, and go on for a while: some to spare
+			for( int j = 0; ok && j < h->numbones; j++ )
+			{
+				const mstudioanim_t *anim = (const mstudioanim_t *)( buf + seq->animindex ) + j;
+
+				for( int k = 0; ok && k < 6; k++ )
+					ok = !anim->offset[k] || IN_PART( seq->animindex + j * sizeof( *anim ) + anim->offset[k], 4096 );
+			}
+		}
+	}
+#undef IN_PART
+
+	if( !ok )
+	{
+		Mem_Free( buf );
+		return NULL;
+	}
+
+	return buf;
+}
+
+// leave it on the stick for now? If not, *f may be the file opened for its header
+static qboolean Mod_KeepCold( model_t *mod, const char *name, file_t **f )
 {
 	studiohdr_t hdr;
 	fs_offset_t filesize;
@@ -621,7 +713,7 @@ static qboolean Mod_KeepCold( model_t *mod, const char *name )
 	if( !mod_reserve || PSP_HeapFree() >= mod_reserve + 2 * 1024 * 1024 || !Q_strnicmp( name, "models/player", 13 ) || Q_stricmp( COM_FileExtension( name ), "mdl" ))
 		return false;
 
-	if( !Mod_StudioHeader( name, &hdr, &filesize, &bodies ))
+	if( !Mod_StudioHeader( name, &hdr, &filesize, &bodies, f ))
 		return false;
 
 	if( PSP_HeapFree() >= mod_reserve + Mod_StudioCost( &hdr, filesize ))
@@ -643,7 +735,11 @@ static qboolean Mod_KeepCold( model_t *mod, const char *name )
 	else
 	{
 		// computed from the vertices
-		byte *buf = FS_LoadFileToPool( host.volatilepool, name, NULL, false );
+		fs_offset_t length;
+		byte *buf = Mod_LoadStudioBoundsPart( *f, &hdr, filesize );
+
+		if( !buf )
+			buf = Mod_LoadOpenFile( host.volatilepool, *f, &length );
 
 		if( buf )
 		{
@@ -651,6 +747,8 @@ static qboolean Mod_KeepCold( model_t *mod, const char *name )
 			Mem_Free( buf );
 		}
 	}
+	FS_Close( *f );
+	*f = NULL;
 	mod->numframes = bodies;
 	mod->radius = RadiusFromBounds( mod->mins, mod->maxs );
 	mod->flags = hdr.flags;
@@ -1043,17 +1141,26 @@ static model_t *Mod_LoadModel( model_t *mod, qboolean crash )
 	COM_FixSlashes( tempname );
 
 #if MOD_STREAM_BSP
-	file_t *bsp = Mod_OpenMap( tempname, &length );
+	// others aren't opened to see what they are
+	file_t *bsp = !Q_stricmp( COM_FileExtension( tempname ), "bsp" ) ? Mod_OpenMap( tempname, &length ) : NULL;
 	if( bsp )
 		return Mod_LoadMap( mod, bsp, length, crash );
 #endif
 
 #if XASH_PSP
-	if( Mod_KeepCold( mod, tempname ))
+	file_t *opened = NULL;
+	byte *buf;
+
+	if( Mod_KeepCold( mod, tempname, &opened ))
 		return mod;
 
 	// the file is only needed while loading, keep it out of the heap (P5 RAM)
-	byte *buf = FS_LoadFileToPool( host.volatilepool, tempname, &length, false );
+	if( opened )
+	{
+		buf = Mod_LoadOpenFile( host.volatilepool, opened, &length );
+		FS_Close( opened );
+	}
+	else buf = FS_LoadFileToPool( host.volatilepool, tempname, &length, false );
 #else
 	byte *buf = FS_LoadFile( tempname, &length, false );
 #endif
