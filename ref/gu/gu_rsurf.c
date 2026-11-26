@@ -1453,8 +1453,7 @@ static void R_WorldNodesBuild( void )
 {
 	const model_t *world = WORLDMODEL;
 
-	if( wn_alloc )
-		Mem_Free( wn_alloc );
+	free( wn_alloc );
 	wn_alloc = NULL;
 	wn_nodes = NULL;
 	wn_numnodes = wn_nummarks = 0;
@@ -1468,8 +1467,14 @@ static void R_WorldNodesBuild( void )
 	if( wn_maxnodes >= WS_NONE )
 		return;
 
-	// on cache lines
-	wn_alloc = Mem_Malloc( r_temppool, sizeof( gu_wnode_t ) * wn_maxnodes + sizeof( uint16_t ) * ( wn_maxmarks + world->numleafs + 1 + wn_maxnodes ) + 63 );
+	// on cache lines. Not from a pool, it's only faster: without it R_RecursiveWorldNode walks
+	// the world. dis_hl (~1 MB of it) didn't get it on a rejoin, the world kept, 6.5 MB free in pieces
+	wn_alloc = malloc( sizeof( gu_wnode_t ) * wn_maxnodes + sizeof( uint16_t ) * ( wn_maxmarks + world->numleafs + 1 + wn_maxnodes ) + 63 );
+	if( !wn_alloc )
+	{
+		gEngfuncs.Con_Reportf( "%s: no memory for it, R_RecursiveWorldNode walks it\n", __func__ );
+		return;
+	}
 	wn_nodes = (gu_wnode_t *)((( uintptr_t )wn_alloc + 63 ) & ~(uintptr_t)63 );
 	wn_marks = (uint16_t *)( wn_nodes + wn_maxnodes );
 	wn_leafnode = wn_marks + wn_maxmarks;
@@ -1481,7 +1486,7 @@ static void R_WorldNodesBuild( void )
 	if( R_WorldNodeAdd( world, world->nodes, -1 ) < 0 )
 	{
 		gEngfuncs.Con_Reportf( "%s: doesn't fit, R_RecursiveWorldNode walks it\n", __func__ );
-		Mem_Free( wn_alloc );
+		free( wn_alloc );
 		wn_alloc = NULL;
 		wn_nodes = NULL;
 		return;
@@ -5910,8 +5915,7 @@ void R_WorldFree( void )
 	ws_surfs = NULL;
 	ws_numsurfs = 0;
 
-	if( wn_alloc )
-		Mem_Free( wn_alloc );
+	free( wn_alloc );
 	wn_alloc = NULL;
 	wn_nodes = NULL;
 	wn_numnodes = wn_nummarks = 0;
