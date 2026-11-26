@@ -59,7 +59,13 @@ typedef struct
 
 typedef struct cl_entity_s cl_entity_t;
 
+#if defined( __psp__ )
+// 3 KB an entity with 64, ~1.7 KB with 16 (0.8 s of updates at 20 a second): the engine
+// and the client library must agree, they share this struct
+#define HISTORY_MAX		16		// Must be power of 2
+#else
 #define HISTORY_MAX		64		// Must be power of 2
+#endif
 #define HISTORY_MASK	( HISTORY_MAX - 1 )
 
 #include "entity_state.h"

@@ -1000,7 +1000,7 @@ void CL_ClearWorld( void )
 }
 
 #if XASH_PSP
-// 3 KB each (the position history), and the indices go up to 2047: only what is used
+// ~1.7 KB each (HISTORY_MAX 16), and the indices go up to 2047: only what is used
 cl_entity_t *CL_AllocEntityChunk( int chunk )
 {
 	clgame.entchunks[chunk] = Mem_Calloc( clgame.mempool, sizeof( cl_entity_t ) << ENT_CHUNK_BITS );

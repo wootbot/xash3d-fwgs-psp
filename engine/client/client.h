@@ -927,7 +927,7 @@ void CL_EnableScissor( scissor_state_t *scissor, int x, int y, int width, int he
 void CL_DisableScissor( scissor_state_t *scissor );
 qboolean CL_Scissor( const scissor_state_t *scissor, float *x, float *y, float *width, float *height, float *u0, float *v0, float *u1, float *v1 );
 #if XASH_PSP
-#define ENT_CHUNK_BITS	4	// 16 entities, 48 KB
+#define ENT_CHUNK_BITS	4	// 16 entities, 26 KB
 #define ENT_CHUNK_MASK	( BIT( ENT_CHUNK_BITS ) - 1 )
 cl_entity_t *CL_AllocEntityChunk( int chunk );
 #endif
