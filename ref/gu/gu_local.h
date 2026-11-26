@@ -618,6 +618,13 @@ void GU_ClipSetWorldFrustum( const matrix4x4 in );
 void GU_ClipRestoreWorldFrustum( void );
 void GU_ClipSetModelFrustum( const matrix4x4 in );
 qboolean GU_ClipBoxInside( const vec3_t mins, const vec3_t maxs );
+
+// a surface's bounds, kept as shorts in mextrasurf_t
+static inline void R_SurfaceBox( const mextrasurf_t *info, vec3_t mins, vec3_t maxs )
+{
+	VectorCopy( info->mins, mins );
+	VectorCopy( info->maxs, maxs );
+}
 void GU_WorldSurfDecals( const msurface_t *surf );
 void GU_WorldSurfDlit( const msurface_t *surf );
 void GU_WorldSurfsNewFrame( void );

@@ -110,8 +110,14 @@ int R_CullSurface( const msurface_t *surf, const gl_frustum_t *frustum, uint cli
 		}
 	}
 
-	if( frustum && clipflags && GL_FrustumCullBox( frustum, surf->info->mins, surf->info->maxs, clipflags ))
-		return CULL_FRUSTUM;
+	if( frustum && clipflags )
+	{
+		vec3_t mins, maxs;
+
+		R_SurfaceBox( surf->info, mins, maxs );
+		if( GL_FrustumCullBox( frustum, mins, maxs, clipflags ))
+			return CULL_FRUSTUM;
+	}
 
 	return CULL_VISIBLE;
 }

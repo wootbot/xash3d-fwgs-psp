@@ -1103,3 +1103,7 @@ Newest entries at the end. Plan and open work: [PLAN.md](../../PLAN.md). Search 
   code 11.4 MB (3.3 MB text, 7.5 MB bss: `cl` 1.9 MB, the GU list 1 MB), map 12.4 MB (surfaces 3.2 MB,
   extra surfaces 2.2 MB, nodes 1 MB), edicts 4.3 MB (packet ring 1.4 MB, 256 static slots 0.75 MB, chunks
   of 16 entities at 3,000 bytes each).
+- 2026-11-26: `mextrasurf_t` 64 -> 40 bytes on the PSP: no deluxemap (GoldSrc maps have none, `.dlit` files
+  aren't loaded) and shadowmap pointers, no `surf` back pointer (the fullbright and detail chains link the
+  surfaces), bounds as shorts rounded outwards. `dis_hl` (36k faces): map pool 12.42 -> 11.59 MB. The user
+  saw no rendering change.

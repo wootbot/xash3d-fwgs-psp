@@ -223,11 +223,11 @@ typedef struct mleaf_s
 
 // surface extradata
 #if XASH_PSP
-// only what the engine and ref_gu use: big maps have 30000 of them
+// only what the engine and ref_gu use: big maps have 30000 of them (40 bytes each).
+// No deluxemaps (GoldSrc maps have none) and shadowmaps on the PSP
 typedef struct mextrasurf_s
 {
-	vec3_t		mins, maxs;
-	struct msurface_s	*surf;		// upcast to surface
+	short		mins[3], maxs[3];	// rounded outwards
 
 	short		dlight_s, dlight_t;	// gl lightmap coordinates for dynamic lightmaps
 
@@ -235,12 +235,9 @@ typedef struct mextrasurf_s
 	short		lightextents[2];
 	float		(*lmvecs)[4];	// texinfo->vecs, or its own for TEX_WORLD_LUXELS
 
-	color24		*deluxemap;	// note: this is the actual deluxemap data for this surface
-	byte		*shadowmap;	// note: occlusion map for this surface
-
 	struct msurface_s	*lightmapchain;	// lightmapped polys
-	struct mextrasurf_s	*detailchain;	// for detail textures drawing
-	struct mextrasurf_s	*lumachain;	// draw fullbrights
+	struct msurface_s	*detailchain;	// for detail textures drawing
+	struct msurface_s	*lumachain;	// draw fullbrights
 } mextrasurf_t;
 #else
 typedef struct mextrasurf_s
@@ -608,7 +605,7 @@ typedef struct
 
 STATIC_CHECK_SIZEOF( mnode_t, 52, 72 );
 #if XASH_PSP
-STATIC_CHECK_SIZEOF( mextrasurf_t, 64, 64 );
+STATIC_CHECK_SIZEOF( mextrasurf_t, 40, 40 );
 #else
 STATIC_CHECK_SIZEOF( mextrasurf_t, 324, 496 );
 #endif

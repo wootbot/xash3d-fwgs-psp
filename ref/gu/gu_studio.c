@@ -2360,7 +2360,7 @@ restart:
 		const int size = smax * tmax;
 		const int ofs = (int)( dt / sample_size + 0.5f ) * smax + (int)( ds / sample_size + 0.5f );
 		const color24 *lm = surf->samples + ofs;
-		const color24 *dm = info->deluxemap ? info->deluxemap + ofs : NULL;
+		const color24 *dm = NULL; // no deluxemaps on the PSP, see mextrasurf_t
 
 		tr->fraction = midf;
 

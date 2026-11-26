@@ -19,6 +19,12 @@ GNU General Public License for more details.
 #include "pm_local.h"
 
 #if XASH_PSP
+#define SURF_DELUXEMAP( surf )	((const color24 *)NULL) // see mextrasurf_t
+#else
+#define SURF_DELUXEMAP( surf )	(( surf )->info->deluxemap )
+#endif
+
+#if XASH_PSP
 void GU_WorldSurfDlit( const msurface_t *surf ); // ref/gu/gu_rsurf.c
 extern uint psp_lightstyle_changes; // engine/client/cl_tent.c
 #endif
@@ -376,11 +382,11 @@ start:
 		const color24 *dm = NULL;
 		matrix3x4 tbn = { 0 };
 
-		if( surf->info->deluxemap )
+		if( SURF_DELUXEMAP( surf ))
 		{
 			vec3_t	faceNormal;
 
-			dm = surf->info->deluxemap + Q_rint( dt ) * smax + Q_rint( ds );
+			dm = SURF_DELUXEMAP( surf ) + Q_rint( dt ) * smax + Q_rint( ds );
 
 			if( FBitSet( surf->flags, SURF_PLANEBACK ))
 				VectorNegate( surf->plane->normal, faceNormal );

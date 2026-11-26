@@ -52,8 +52,8 @@ typedef struct
 static vec2_t		world_orthocenter;
 static vec2_t		world_orthohalf;
 static uint		r_blocklights[BLOCK_SIZE_MAX*BLOCK_SIZE_MAX*3];
-static mextrasurf_t		*fullbright_surfaces[MAX_TEXTURES];
-static mextrasurf_t		*detail_surfaces[MAX_TEXTURES];
+static msurface_t		*fullbright_surfaces[MAX_TEXTURES];
+static msurface_t		*detail_surfaces[MAX_TEXTURES];
 
 typedef struct
 {
@@ -3557,7 +3557,11 @@ static qboolean R_StaticWaterDraw( msurface_t *warp, qboolean reverse, const byt
 
 	// the whole surface inside the clip planes: one draw, no test per polygon
 	// (the polygons of a big water surface are ~1 us each to test)
-	if( warp->info && GU_ClipBoxInside( warp->info->mins, warp->info->maxs ))
+	vec3_t wmins, wmaxs;
+
+	if( warp->info )
+		R_SurfaceBox( warp->info, wmins, wmaxs );
+	if( warp->info && GU_ClipBoxInside( wmins, wmaxs ))
 	{
 		extGuDrawArrayBatched( GU_TRIANGLES, GU_TEXTURE_32BITF | GU_VERTEX_32BITF, w->numverts, w->verts );
 		sceGuTexOffset( 0.0f, 0.0f );
@@ -3857,17 +3861,17 @@ static void R_RenderFullbrights( void )
 
 	for( int i = draw_fullbrights.first; i <= draw_fullbrights.last; i++ )
 	{
-		mextrasurf_t *es = fullbright_surfaces[i];
+		msurface_t *es = fullbright_surfaces[i];
 		if( !es )
 			continue;
 
 		GL_Bind( XASH_TEXTURE0, i );
 
-		for( mextrasurf_t *p = es; p; p = p->lumachain )
-			DrawGLPoly( GU_POLYS( p->surf ), 0.0f, 0.0f );
+		for( msurface_t *p = es; p; p = p->info->lumachain )
+			DrawGLPoly( GU_POLYS( p ), 0.0f, 0.0f );
 
 		fullbright_surfaces[i] = NULL;
-		es->lumachain = NULL;
+		es->info->lumachain = NULL;
 	}
 
 	sceGuDisable( GU_BLEND );
@@ -3898,22 +3902,22 @@ static void R_RenderDetails( void )
 
 	for( int i = draw_details.first; i <= draw_details.last; i++ )
 	{
-		mextrasurf_t *es = detail_surfaces[i];
+		msurface_t *es = detail_surfaces[i];
 		if( !es )
 			continue;
 
 		GL_Bind( XASH_TEXTURE0, i );
 
-		for( mextrasurf_t *p = es; p; p = p->detailchain )
+		for( msurface_t *p = es; p; p = p->info->detailchain )
 		{
-			msurface_t *fa = p->surf;
+			msurface_t *fa = p;
 			gl_texture_t *glt = R_GetTexture( fa->texinfo->texture->gl_texturenum ); // get texture scale
 
 			DrawGLPoly( GU_POLYS( fa ), glt->xscale, glt->yscale );
 		}
 
 		detail_surfaces[i] = NULL;
-		es->detailchain = NULL;
+		es->info->detailchain = NULL;
 	}
 
 	sceGuDisable( GU_BLEND );
@@ -3932,7 +3936,7 @@ static void R_RenderFullbrightForSurface( msurface_t *fa, texture_t *t )
 		return;
 
 	fa->info->lumachain = fullbright_surfaces[t->fb_texturenum];
-	fullbright_surfaces[t->fb_texturenum] = fa->info;
+	fullbright_surfaces[t->fb_texturenum] = fa;
 	R_AddToSeparatePass( &draw_fullbrights, t->fb_texturenum );
 }
 
@@ -3950,14 +3954,14 @@ static void R_RenderDetailsForSurface( msurface_t *fa, texture_t *t )
 			int texturenum = t->dt_texturenum ? t->dt_texturenum : tr.grayTexture;
 
 			fa->info->detailchain = detail_surfaces[texturenum];
-			detail_surfaces[texturenum] = fa->info;
+			detail_surfaces[texturenum] = fa;
 			R_AddToSeparatePass( &draw_details, texturenum );
 		}
 	}
 	else if( t->dt_texturenum )
 	{
 		fa->info->detailchain = detail_surfaces[t->dt_texturenum];
-		detail_surfaces[t->dt_texturenum] = fa->info;
+		detail_surfaces[t->dt_texturenum] = fa;
 		R_AddToSeparatePass( &draw_details, t->dt_texturenum );
 	}
 }
@@ -4068,7 +4072,10 @@ static void R_RenderBrushPoly( msurface_t *fa, int cull_type )
 	gu_poly_t *p = GU_POLYS( fa );
 	if( p )
 	{
-		if( GU_ClipBoxInside( fa->info->mins, fa->info->maxs ))
+		vec3_t mins, maxs;
+
+		R_SurfaceBox( fa->info, mins, maxs );
+		if( GU_ClipBoxInside( mins, maxs ))
 			SetBits( p->flags, GU_POLY_NOCLIP );
 		else ClearBits( p->flags, GU_POLY_NOCLIP );
 	}
@@ -4112,7 +4119,10 @@ static void R_DrawConveyors( msurface_t **surfs, int count )
 			sceGuTexOffset( s, tc );
 		}
 
-		if( GU_ClipBoxInside( fa->info->mins, fa->info->maxs ))
+		vec3_t mins, maxs;
+
+		R_SurfaceBox( fa->info, mins, maxs );
+		if( GU_ClipBoxInside( mins, maxs ))
 			SetBits( p->flags, GU_POLY_NOCLIP );
 		else ClearBits( p->flags, GU_POLY_NOCLIP );
 

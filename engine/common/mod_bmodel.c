@@ -1977,8 +1977,13 @@ fills in surf->mins and surf->maxs
 static void Mod_CalcSurfaceBounds( model_t *mod, msurface_t *surf, const dbspmodel_t *bmod )
 {
 	mvertex_t	*v;
+#if XASH_PSP
+	vec3_t mins, maxs;
 
+	ClearBounds( mins, maxs );
+#else
 	ClearBounds( surf->info->mins, surf->info->maxs );
+#endif
 
 	for( int i = 0; i < surf->numedges; i++ )
 	{
@@ -1997,10 +2002,20 @@ static void Mod_CalcSurfaceBounds( model_t *mod, msurface_t *surf, const dbspmod
 			if( e >= 0 ) v = &mod->vertexes[mod->edges16[e].v[0]];
 			else v = &mod->vertexes[mod->edges16[-e].v[1]];
 		}
+#if XASH_PSP
+		AddPointToBounds( v->position, mins, maxs );
+#else
 		AddPointToBounds( v->position, surf->info->mins, surf->info->maxs );
+#endif
 	}
 
-#if !XASH_PSP
+#if XASH_PSP
+	for( int i = 0; i < 3; i++ )
+	{
+		surf->info->mins[i] = bound( -32768, (int)floorf( mins[i] ), 32767 );
+		surf->info->maxs[i] = bound( -32768, (int)ceilf( maxs[i] ), 32767 );
+	}
+#else
 	VectorAverage( surf->info->mins, surf->info->maxs, surf->info->origin );
 #endif
 }
@@ -3680,7 +3695,9 @@ static void Mod_LoadSurfaces( model_t *mod, dbspmodel_t *bmod )
 	{
 		// setup crosslinks between two parts of msurface_t
 		out->info = info;
+#if !XASH_PSP
 		info->surf = out;
+#endif
 #if XASH_PSP
 		info->lmvecs = mod_nolmvecs; // bad surfaces keep it
 #endif
@@ -4219,6 +4236,9 @@ Mod_LoadLightVecs
 */
 static void Mod_LoadLightVecs( model_t *mod, dbspmodel_t *bmod )
 {
+#if XASH_PSP
+	return; // no deluxemaps in mextrasurf_t
+#endif
 	if( bmod->deluxdatasize != bmod->lightdatasize )
 	{
 		if( bmod->deluxdatasize > 0 )
@@ -4330,6 +4350,7 @@ static void Mod_LoadLighting( model_t *mod, dbspmodel_t *bmod )
 			// into three-bytes structs and shadowmap just monochrome
 			mod->surfaces[i].samples = mod->lightdata + offset;
 
+#if !XASH_PSP
 			// if deluxemap is present setup it too
 			if( bmod->deluxedata_out )
 				mod->surfaces[i].info->deluxemap = bmod->deluxedata_out + offset;
@@ -4337,6 +4358,7 @@ static void Mod_LoadLighting( model_t *mod, dbspmodel_t *bmod )
 			// will be used by mods
 			if( bmod->shadowdata_out )
 				mod->surfaces[i].info->shadowmap = bmod->shadowdata_out + offset;
+#endif
 		}
 	}
 }
