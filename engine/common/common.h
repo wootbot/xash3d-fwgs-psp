@@ -409,6 +409,7 @@ void Mem_Stats_f( void );
 qboolean Mem_SetSoftFail( qboolean enable );
 void Mod_LoadOutOfMemory( const char *func, size_t size, const char *filename, int fileline );
 qboolean Mod_MakeRoomFor( size_t size );
+qboolean Mod_FreeIdleModel( void );
 void Mod_AbortBmodelLoad( void );
 #endif
 #define Mem_Malloc( pool, size ) _Mem_Alloc( pool, size, false, __FILE__, __LINE__ )

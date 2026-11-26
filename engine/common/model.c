@@ -673,33 +673,55 @@ static void Mod_Chill( model_t *mod )
 	mod->numtextures = 0;
 }
 
+// frees the model that wasn't used for the longest time, false if none is idle
+static qboolean Mod_ChillOldest( void )
+{
+	const int idle = host.realtime * 10 - MOD_IDLE_TIME * 10;
+	model_t *oldest = NULL;
+
+	for( int i = 1; i < mod_numknown; i++ )
+	{
+		model_t *mod = Mod_Known( i );
+
+		// the ones with remapped textures are players
+		if( mod->type != mod_studio || !mod->cache.data || mod->numtextures || mod->numleafs > idle || !Q_strnicmp( mod->name, "models/player", 13 ))
+			continue;
+		if( !oldest || mod->numleafs < oldest->numleafs )
+			oldest = mod;
+	}
+
+	if( !oldest )
+		return false;
+
+	Mod_Chill( oldest );
+	return true;
+}
+
 // frees models until there is enough memory, and a block of that size in one piece
 static qboolean Mod_MakeRoom( size_t size, size_t block )
 {
-	const int idle = host.realtime * 10 - MOD_IDLE_TIME * 10;
-
 	while( PSP_HeapFree() < size || !PSP_HeapHasBlock( block ))
 	{
-		model_t *oldest = NULL;
-
-		for( int i = 1; i < mod_numknown; i++ )
-		{
-			model_t *mod = Mod_Known( i );
-
-			// the ones with remapped textures are players
-			if( mod->type != mod_studio || !mod->cache.data || mod->numtextures || mod->numleafs > idle || !Q_strnicmp( mod->name, "models/player", 13 ))
-				continue;
-			if( !oldest || mod->numleafs < oldest->numleafs )
-				oldest = mod;
-		}
-
-		if( oldest )
-			Mod_Chill( oldest );
-		else if( !S_FreeIdleSound( ))
+		if( !Mod_ChillOldest( ) && !S_FreeIdleSound( ))
 			return false;
 	}
 
 	return true;
+}
+
+/*
+==================
+Mod_FreeIdleModel
+
+a sound needs room: false if no model can go
+==================
+*/
+qboolean Mod_FreeIdleModel( void )
+{
+	if( mod_loading || cls.state != ca_active || SV_Active( ))
+		return false;
+
+	return Mod_ChillOldest( );
 }
 
 /*

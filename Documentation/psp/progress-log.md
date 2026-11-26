@@ -1144,3 +1144,12 @@ Newest entries at the end. Plan and open work: [PLAN.md](../../PLAN.md). Search 
   `w_medkit` 57 -> ~6 ms, `w_pistol18` ~85 -> 2 ms. The user: hitches still noticeable, much smaller.
   Checked on the PC with ASan/UBSan: palette old against new, converter fast paths byte for byte, the VRAM
   allocator under 400k random allocations and frees against a full walk.
+
+## 2026-11-26: silent pistol, sounds and models fighting over the last 2 MB
+
+After a weapon pickup in `dis_hl` the pistol made no sound: `weapons/pl_gun3.wav: no memory for now`
+(also ric1/ric3), with 2.1 MB free. Models load while more than `MOD_MARGIN` (2 MB) stays free, sounds
+wanted `S_RESERVE` (2 MB) + 128 KB free, and they could only free idle sounds (and only while those
+took 2 MB or more). Once models filled the heap no new sound fit. Now `S_RESERVE` is 1.5 MB and
+`S_MakeRoom` frees models not drawn for `MOD_IDLE_TIME` (`Mod_FreeIdleModel`) when no sound can go.
+Next play session: 0 skipped sounds, weapon sounds play.

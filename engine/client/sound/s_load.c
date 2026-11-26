@@ -159,12 +159,15 @@ static wavdata_t *S_ProcessSound( wavdata_t *sc )
 =============================================================================
 
 the heap may be almost full in a big map: sounds leave S_RESERVE of it alone, the
-ones nobody hears go first. A sound that doesn't fit is tried again later, not every
-time it's played.
+ones nobody hears go first, then the models nobody sees. A sound that doesn't fit is
+tried again later, not every time it's played.
+
+S_RESERVE is below the room models leave (MOD_MARGIN): with both the same, a map
+full of models had no room left for a new sound, the pistol stayed silent.
 
 =============================================================================
 */
-#define S_RESERVE		( 2 * 1024 * 1024 )
+#define S_RESERVE		( 1536 * 1024 )
 #define S_DENY_TIME		5.0f
 #define S_MAX_DENIED	16
 
@@ -276,7 +279,7 @@ static qboolean S_MakeRoom( size_t size )
 {
 	while( PSP_HeapFree() < size + S_RESERVE || !PSP_HeapHasBlock( size + 4096 ))
 	{
-		if( !S_FreeIdleSound( ))
+		if( !S_FreeIdleSound( ) && !Mod_FreeIdleModel( ))
 			return false;
 	}
 
