@@ -162,12 +162,14 @@ the heap may be almost full in a big map: sounds leave S_RESERVE of it alone, th
 ones nobody hears go first, then the models nobody sees. A sound that doesn't fit is
 tried again later, not every time it's played.
 
-S_RESERVE is below the room models leave (MOD_MARGIN): with both the same, a map
-full of models had no room left for a new sound, the pistol stayed silent.
+S_RESERVE is the room models leave too (MOD_MARGIN): with less, sounds took what
+models couldn't get back (they keep S_KEEP_CACHED of sounds), and models that are
+seen didn't load. Before sounds could free models, a map full of them had no room
+for a new sound: the pistol stayed silent.
 
 =============================================================================
 */
-#define S_RESERVE		( 1536 * 1024 )
+#define S_RESERVE		( 2 * 1024 * 1024 )
 #define S_DENY_TIME		5.0f
 #define S_MAX_DENIED	16
 

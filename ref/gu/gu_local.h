@@ -70,7 +70,7 @@ GNU General Public License for more details.
 #define BLOCK_SIZE_DEFAULT	128		// for keep backward compatibility
 #define BLOCK_SIZE_MAX	128
 
-#define MAX_TEXTURES	1536
+#define MAX_TEXTURES	2048
 #define MAX_DETAIL_TEXTURES	64
 #define MAX_LIGHTMAPS	128
 #define SUBDIVIDE_SIZE	64

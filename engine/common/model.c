@@ -766,6 +766,7 @@ static void Mod_WarmFrom( model_t *mod, byte *buf, fs_offset_t length, byte *all
 	if( !Mod_MakeRoom( Mod_StudioCost( hdr, length ) + MOD_MARGIN, Q_max( data + 64 * 1024, MOD_WARM_BLOCK )))
 	{
 		// try again later
+		Con_Reportf( "%s: no room for now, %s free\n", mod->name, Q_memprint( PSP_HeapFree( )));
 		mod->numplanes = host.realtime + MOD_RETRY_TIME + 1.0f;
 		return;
 	}

@@ -1157,3 +1157,11 @@ Next play session: 0 skipped sounds, weapon sounds play.
   away, slope 0.3 with bias -6 hardly ever picked level 0 next to a wall. Default now slope mode
   (`gl_texture_lodfunc 2`), bias -6, `gl_texture_lodslope 0.1` (0.02: no small levels at all, 0.06: still
   shimmering; each halving is one level bigger).
+- 2026-11-26: letting sounds go down to 1.5 MB free (for the silent pistol) starved the models: they leave 2 MB
+  and may only free sounds above `S_KEEP_CACHED` (2 MB, kept on purpose against reload hitches), so
+  enemies and the view model stopped loading. `S_RESERVE` is 2 MB again; sounds free idle models instead
+  (`Mod_FreeIdleModel`). Model loads that wait log `no room for now`: in the next run 12 retries, all
+  loaded within seconds, 0 skipped sounds.
+- 2026-11-26: a medkit (`remakeitem.mdl`) drawn with the checkerboard: `dis_hl` took all 1,536 texture
+  slots while connecting, textures after that got the default one. `MAX_TEXTURES` is 2048 (~310 bytes a
+  slot with the per-texture tables, ~160 KB); no more warnings, no missing textures.
