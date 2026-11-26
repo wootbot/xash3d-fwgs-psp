@@ -1193,34 +1193,40 @@ static void GL_CompressBlock( const byte *rgb, int stride, byte *out )
 	out[7] = c1 >> 8;
 }
 
-static qboolean GL_CompressTexture( gl_texture_t *tex, const rgbdata_t *pic )
+// the first level of GL_CompressTexture: the average of the pixels it covers, at most 4x4 of them.
+// The per pixel divisions took most of the time (~36 cycles each): the columns' and rows'
+// spans are worked out once, and sum / n is a multiply (exact for the sums of up to 16 bytes)
+static void GL_CompressBox( const byte *src, int sw, int sh, const byte *rgba, byte *rgb, int w, int h )
 {
-	byte rgba[256 * 4];
-	int w = tex->width, h = tex->height;
-	byte *rgb = GL_TempAlloc( w * h * 3 );
-	byte *out = tex->dstTexture;
+	static const uint recip[17] = { 0, 65536, 32768, 21846, 16384, 13108, 10923, 9363, 8192, 7282, 6554, 5958, 5462, 5042, 4682, 4370, 4096 };
+	short x0[512], x1[512], xs[512], xn[512];
 
-	if( !rgb )
-		return false;
+	for( int x = 0; x < w; x++ )
+	{
+		x0[x] = x * sw / w;
+		x1[x] = Q_max( x0[x] + 1, ( x + 1 ) * sw / w );
+		xs[x] = ( x1[x] - x0[x] + 3 ) >> 2;
+		xn[x] = ( x1[x] - x0[x] + xs[x] - 1 ) / xs[x];
+	}
 
-	GL_PixelConverter( rgba, pic->palette, 256, PC_SWF( pic->type ), PC_SWF( PF_RGBA_32 ));
-
-	// the average of the pixels it covers, at most 4x4 of them
 	for( int y = 0; y < h; y++ )
 	{
-		const int y0 = y * pic->height / h, y1 = Q_max( y0 + 1, ( y + 1 ) * pic->height / h );
+		const int y0 = y * sh / h, y1 = Q_max( y0 + 1, ( y + 1 ) * sh / h );
+		const int sy = ( y1 - y0 + 3 ) >> 2, yn = ( y1 - y0 + sy - 1 ) / sy;
+		byte *p = rgb + y * w * 3;
 
-		for( int x = 0; x < w; x++ )
+		for( int x = 0; x < w; x++, p += 3 )
 		{
-			const int x0 = x * pic->width / w, x1 = Q_max( x0 + 1, ( x + 1 ) * pic->width / w );
-			const int sy = ( y1 - y0 + 3 ) >> 2, sx = ( x1 - x0 + 3 ) >> 2;
-			int sum[3] = { 0, 0, 0 }, n = 0;
+			const uint r = recip[yn * xn[x]];
+			uint sum[3] = { 0, 0, 0 };
 
 			for( int v = y0; v < y1; v += sy )
 			{
-				for( int u = x0; u < x1; u += sx, n++ )
+				const byte *row = src + v * sw;
+
+				for( int u = x0[x]; u < x1[x]; u += xs[x] )
 				{
-					const byte *c = &rgba[pic->buffer[v * pic->width + u] * 4];
+					const byte *c = &rgba[row[u] * 4];
 
 					sum[0] += c[0];
 					sum[1] += c[1];
@@ -1228,14 +1234,26 @@ static qboolean GL_CompressTexture( gl_texture_t *tex, const rgbdata_t *pic )
 				}
 			}
 
-			byte *p = rgb + ( y * w + x ) * 3;
-			p[0] = sum[0] / n;
-			p[1] = sum[1] / n;
-			p[2] = sum[2] / n;
+			p[0] = ( sum[0] * r ) >> 16;
+			p[1] = ( sum[1] * r ) >> 16;
+			p[2] = ( sum[2] * r ) >> 16;
 		}
 	}
+}
 
-	for( int i = 0; i < tex->numMips; i++ )
+/*
+===============
+GL_CompressMips
+
+the blocks of all levels from the first one in rgb (overwritten with the smaller
+ones), on the ME too: nothing here may call into libc or the kernel
+===============
+*/
+static void GL_CompressMips( byte *rgb, int w, int h, int numMips, byte *out )
+{
+	const int width = w, height = h;
+
+	for( int i = 0; i < numMips; i++ )
 	{
 		for( int y = 0; y < h; y += 4 )
 		{
@@ -1244,7 +1262,7 @@ static qboolean GL_CompressTexture( gl_texture_t *tex, const rgbdata_t *pic )
 		}
 
 		// the next level, in place
-		const int nw = Q_max( TEXTURE_SIZE_MIN, tex->width >> ( i + 1 )), nh = Q_max( TEXTURE_SIZE_MIN, tex->height >> ( i + 1 ));
+		const int nw = Q_max( TEXTURE_SIZE_MIN, width >> ( i + 1 )), nh = Q_max( TEXTURE_SIZE_MIN, height >> ( i + 1 ));
 		const int sx = w / nw, sy = h / nh;
 
 		for( int y = 0; y < nh; y++ )
@@ -1265,7 +1283,152 @@ static qboolean GL_CompressTexture( gl_texture_t *tex, const rgbdata_t *pic )
 		w = nw;
 		h = nh;
 	}
+}
 
+#if XASH_PSP
+/*
+=============================================================
+
+DXT1 ON THE ME
+
+The blocks of a map's textures take ~9 ms each: the ME makes them while the main
+CPU reads the next textures from the stick. The ME writes back its whole cache
+after a job, so it writes into a buffer of its own (64 byte lines that nothing
+else shares) and the main CPU copies that into the texture when the job is done:
+before a frame, before the texture is uploaded again, moved or freed, and when the
+queue comes around. Until then the texture holds garbage
+=============================================================
+*/
+uint32_t PSP_MeRun( void (*func)( void *arg ), void *arg );
+void PSP_MeWaitFor( uint32_t ticket );
+qboolean PSP_MeActive( void );
+
+#define GL_ME_JOBS	8	// as many as the ME's queue
+
+typedef struct
+{
+	byte	*rgb;		// the first level, GL_TempAlloc
+	byte	*out;		// the blocks, memalign( 64 )
+	size_t	size;
+	int	w, h, numMips;
+	int	texnum;		// 0: free
+	uint32_t	ticket;
+} gl_mejob_t;
+
+static struct
+{
+	gl_mejob_t	job;
+	byte	pad[64 - sizeof( gl_mejob_t )];
+} gl_mejobs[GL_ME_JOBS] __attribute__(( aligned( 64 )));
+static uint gl_menext, gl_mepending;
+
+static void GL_MeCompressJob( void *arg )
+{
+	gl_mejob_t *job = arg;
+
+	GL_CompressMips( job->rgb, job->w, job->h, job->numMips, job->out );
+}
+
+static void GL_MeFinishJob( gl_mejob_t *job )
+{
+	if( !job->texnum )
+		return;
+
+	gl_texture_t *tex = &gl_textures[job->texnum];
+
+	PSP_MeWaitFor( job->ticket );
+	if( tex->dstTexture )
+	{
+		memcpy( tex->dstTexture, job->out, job->size );
+		sceKernelDcacheWritebackRange( tex->dstTexture, job->size );
+	}
+	free( job->out );
+	GL_TempFree( job->rgb );
+	job->texnum = 0;
+	gl_mepending--;
+}
+
+// all of them, or the ones of a texture
+static void GL_MeFinish( const gl_texture_t *tex )
+{
+	if( !gl_mepending )
+		return;
+
+	for( int i = 0; i < GL_ME_JOBS; i++ )
+	{
+		gl_mejob_t *job = &gl_mejobs[( gl_menext + i ) % GL_ME_JOBS].job;
+
+		if( !tex || job->texnum == tex - gl_textures )
+			GL_MeFinishJob( job );
+	}
+}
+
+static qboolean GL_MeCompress( gl_texture_t *tex, byte *rgb )
+{
+	if( !PSP_MeActive( ) || !tex->dstTexture )
+		return false;
+
+	gl_mejob_t *job = &gl_mejobs[gl_menext % GL_ME_JOBS].job;
+	size_t size = 0;
+	byte *out;
+
+	// what GL_CompressMips writes
+	for( int i = 0, w = tex->width, h = tex->height; i < tex->numMips; i++ )
+	{
+		size += ( w / 4 ) * ( h / 4 ) * 8;
+		w = Q_max( TEXTURE_SIZE_MIN, tex->width >> ( i + 1 ));
+		h = Q_max( TEXTURE_SIZE_MIN, tex->height >> ( i + 1 ));
+	}
+
+	GL_MeFinishJob( job ); // the oldest
+
+	if( !size || !( out = memalign( 64, ( size + 63 ) & ~63 )))
+		return false;
+
+	job->rgb = rgb;
+	job->out = out;
+	job->size = size;
+	job->w = tex->width;
+	job->h = tex->height;
+	job->numMips = tex->numMips;
+	job->texnum = tex - gl_textures;
+	gl_mepending++;
+	gl_menext++;
+
+	// writes back and drops this CPU's cache: the ME sees rgb, nothing here is stale about out
+	job->ticket = PSP_MeRun( GL_MeCompressJob, job );
+
+	// it ran here
+	if( !job->ticket )
+		GL_MeFinishJob( job );
+
+	return true;
+}
+
+void GL_MeFinishAll( void )
+{
+	GL_MeFinish( NULL );
+}
+#endif
+
+static qboolean GL_CompressTexture( gl_texture_t *tex, const rgbdata_t *pic )
+{
+	byte rgba[256 * 4];
+	int w = tex->width, h = tex->height;
+	byte *rgb = GL_TempAlloc( w * h * 3 );
+	byte *out = tex->dstTexture;
+
+	if( !rgb )
+		return false;
+
+	GL_PixelConverter( rgba, pic->palette, 256, PC_SWF( pic->type ), PC_SWF( PF_RGBA_32 ));
+	GL_CompressBox( pic->buffer, pic->width, pic->height, rgba, rgb, w, h );
+
+#if XASH_PSP
+	if( GL_MeCompress( tex, rgb ))
+		return true; // it owns rgb now
+#endif
+	GL_CompressMips( rgb, w, h, tex->numMips, out );
 	GL_TempFree( rgb );
 	return true;
 }
@@ -1287,6 +1450,10 @@ static qboolean GL_UploadTexture( gl_texture_t *tex, rgbdata_t *pic )
 	qboolean	swizzle;
 	byte		*tempBuff;
 	byte		alphaColor[4];
+
+#if XASH_PSP
+	GL_MeFinish( tex ); // uploaded again
+#endif
 
 	// dedicated server
 	if( !glw_state.initialized )
@@ -1543,6 +1710,10 @@ static void GL_FreeLater( byte *data )
 static void GL_SetTextureData( int texnum, byte *data, byte *palette )
 {
 	gl_texture_t *tex = &gl_textures[texnum];
+
+#if XASH_PSP
+	GL_MeFinishAll(); // the parts of a page too
+#endif
 
 	for( int i = 1; i < gl_numTextures; i++ )
 	{
@@ -2137,6 +2308,9 @@ static void GL_DeleteTexture( gl_texture_t *tex )
 	gl_texture_t	*cur;
 
 	Assert( tex != NULL );
+#if XASH_PSP
+	GL_MeFinish( tex );
+#endif
 
 	// already freed?
 	if( !tex->dstTexture && !tex->name[0] ) return;
@@ -2817,6 +2991,10 @@ void R_ShutdownImages( void )
 {
 	gl_texture_t	*tex;
 	int		i;
+
+#if XASH_PSP
+	GL_MeFinishAll();
+#endif
 
 	gEngfuncs.Cmd_RemoveCommand( "texturelist" );
 	gEngfuncs.Cmd_RemoveCommand( "gu_dumptexture" );

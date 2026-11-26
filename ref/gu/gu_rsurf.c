@@ -5631,10 +5631,11 @@ static void R_PrebuildSwitches( model_t *mod )
 			const int smax = ( surf->info->lightextents[0] / sample_size ) + 1;
 			const int tmax = ( surf->info->lightextents[1] / sample_size ) + 1;
 			const int size = smax * tmax;
+			qboolean switching[MAXLIGHTMAPS] = { false }; // R_LmSwitchLayer, once: it reads the whole layer
 			int layers = 0;
 
 			for( int map = 0; map < MAXLIGHTMAPS && surf->styles[map] != 255; map++ )
-				layers += R_LmSwitchLayer( surf, map, size );
+				layers += ( switching[map] = R_LmSwitchLayer( surf, map, size ));
 
 			if( !layers )
 				continue;
@@ -5655,7 +5656,7 @@ static void R_PrebuildSwitches( model_t *mod )
 
 			for( int map = 0; map < MAXLIGHTMAPS && surf->styles[map] != 255; map++ )
 			{
-				if( !R_LmSwitchLayer( surf, map, size ))
+				if( !switching[map] )
 					continue;
 
 				const color24 *lm = &surf->samples[map * size];
@@ -5685,7 +5686,7 @@ static void R_PrebuildSwitches( model_t *mod )
 
 				for( int map = 0; map < MAXLIGHTMAPS && surf->styles[map] != 255; map++ )
 				{
-					if( R_LmSwitchLayer( surf, map, size ))
+					if( switching[map] )
 						continue;
 
 					const color24 *lm = &surf->samples[map * size + k];

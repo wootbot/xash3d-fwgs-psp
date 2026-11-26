@@ -1226,6 +1226,9 @@ R_BeginFrame
 */
 void R_BeginFrame( qboolean clearScene )
 {
+#if XASH_PSP
+	GL_MeFinishAll(); // the map's textures (GL_MeCompress)
+#endif
 	R_NextFrame();
 	glConfig.softwareGammaUpdate = false;	// in case of possible fails
 
