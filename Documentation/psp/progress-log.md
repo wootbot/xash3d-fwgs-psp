@@ -1244,3 +1244,10 @@ on the server with bots), `cmd follownext 0`, `cmd specmode 4` (first person). S
   didn't fit, Host_Error. The block stays.
 - Numbers of the last run (after connecting 29.4 MB in use, 6.2 MB free in one block; during the
   replay 31-34 MB in use, 2.2-4.8 MB free, largest block 260-580 KB; P5 1.4 of 4 MB in use).
+- 2026-11-26: engine image trimmed of features Half-Life doesn't use (branch `psp-trim`): 11.79 -> 11.27 MB
+  (text 4.07 -> 3.73 MB, BSS 7.67 -> 7.48 MB). No Quake support (`XASH_QUAKE_COMPAT` 0: alias models, Quake
+  protocol and demos) -203 KB; `--gc-sections` with a configure-time copy of the SDK's PRX linker script
+  that KEEPs the import/export tables -232 KB; no bzip2 compressor (the client sends uncompressed, the
+  decompressor for HLDS's BZ2 fragments stays) -36 KB; no touch/gyro menus in mainui -42 KB. Kept on purpose:
+  Opus (voice codec, encoder too: the PSP has a microphone), Ogg Vorbis, HTTP (fastdl), mpg123, MultiEmulator.
+  Not yet tested on the PSP.
