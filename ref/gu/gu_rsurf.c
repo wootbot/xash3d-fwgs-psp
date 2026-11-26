@@ -345,9 +345,9 @@ there are too many of them.
 
 =============================================================
 */
-#define LP_CHUNK		( 256 * 1024 )
-#define LP_MAXCHUNKS	14		// what doesn't fit in them isn't drawn (out of the map everything is visible)
-#define LP_KEEP		6		// dropped at the next change of the PVS with more than this
+#define LP_CHUNK		( 128 * 1024 )	// small enough for a heap in pieces
+#define LP_MAXCHUNKS	40		// 5 MB (3.5 weren't enough for some views of dis_hl), what doesn't fit in them isn't drawn (out of the map everything is visible)
+#define LP_KEEP		12		// dropped at the next change of the PVS with more than this
 #define LP_MINSIZE		( 2 * 1024 * 1024 )	// maps with less keep all of them
 
 static struct
