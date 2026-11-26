@@ -290,6 +290,11 @@ FS_FileTime_PAK
 */
 static int FS_FileTime_PAK( searchpath_t *search, const char *filename )
 {
+#if XASH_PSP
+	// not taken when it's opened (FS_SysOpen)
+	if( !search->pack->handle->searchpath )
+		return FS_SysFileTime( search->filename );
+#endif
 	return search->pack->handle->filetime;
 }
 

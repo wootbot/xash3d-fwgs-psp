@@ -623,9 +623,44 @@ static void FS_DirCacheList( fs_dircache_t *d )
 	sceIoDclose( dir );
 }
 
+/*
+"a/b/../c" as "a/c": with direct paths ("../valve_downloads/..." in every search
+path) the same directory had three spellings, and was listed three times
+*/
+static const char *FS_DirCacheCanonical( const char *path, char *buf, size_t size )
+{
+	char *p;
+
+	if( !Q_strstr( path, "/../" ) || Q_strlen( path ) >= size )
+		return path;
+
+	Q_strncpy( buf, path, size );
+
+	while(( p = Q_strstr( buf, "/../" )))
+	{
+		char *q = p;
+
+		// the directory before it
+		while( q > buf && q[-1] != '/' )
+			q--;
+
+		// nothing to go up from (a device, . or ..): leave it as it is
+		if( q == p || memchr( q, ':', p - q ) || ( p - q == 1 && q[0] == '.' ) || ( p - q == 2 && q[0] == '.' && q[1] == '.' ))
+			return path;
+
+		memmove( q, p + 4, Q_strlen( p + 4 ) + 1 );
+	}
+
+	return buf;
+}
+
 // the size of a file, -1 for a directory, -2 nothing there
 static int FS_DirCacheEntry( const char *path )
 {
+	char canonical[MAX_SYSPATH];
+
+	path = FS_DirCacheCanonical( path, canonical, sizeof( canonical ));
+
 	const char *name = Q_strrchr( path, '/' );
 	size_t dirlen = name ? name - path + 1 : 0;
 	uint32_t pathhash, namehash;

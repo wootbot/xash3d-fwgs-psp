@@ -417,7 +417,13 @@ file_t *FS_SysOpen( const char *filepath, const char *mode )
 	}
 
 	file = (file_t *)Mem_Calloc( fs_mempool, sizeof( *file ));
+#if XASH_PSP
+	// a stat costs as much as the open on the memory stick, ~15 ms: only archives
+	// use the time, they ask for it themselves (FS_FileTime_PAK)
+	file->filetime = 0;
+#else
 	file->filetime = memfile ? 0 : FS_SysFileTime( filepath );
+#endif
 	file->ungetc = EOF;
 	file->handle = fd;
 

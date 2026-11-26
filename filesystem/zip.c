@@ -612,6 +612,11 @@ FS_FileTime_ZIP
 */
 static int FS_FileTime_ZIP( searchpath_t *search, const char *filename )
 {
+#if XASH_PSP
+	// not taken when it's opened (FS_SysOpen)
+	if( !search->zip->handle->searchpath )
+		return FS_SysFileTime( search->filename );
+#endif
 	return search->zip->handle->filetime;
 }
 
