@@ -5130,11 +5130,33 @@ typedef struct
 	ushort		src;	// item * 256 + palette index
 } atlascolor_t;
 
-static int atlas_sort_axis;
-
-static int R_StudioAtlasColorCmp( const void *a, const void *b )
+// by one channel: insertion sort for a few, counting sort for more
+static void R_StudioAtlasSortColors( atlascolor_t *c, int n, int axis, atlascolor_t *tmp )
 {
-	return (int)((const atlascolor_t *)a )->rgb[atlas_sort_axis] - (int)((const atlascolor_t *)b )->rgb[atlas_sort_axis];
+	int start[257];
+
+	if( n < 48 )
+	{
+		for( int i = 1; i < n; i++ )
+		{
+			const atlascolor_t x = c[i];
+			int j = i;
+
+			for( ; j > 0 && c[j - 1].rgb[axis] > x.rgb[axis]; j-- )
+				c[j] = c[j - 1];
+			c[j] = x;
+		}
+		return;
+	}
+
+	memset( start, 0, sizeof( start ));
+	for( int i = 0; i < n; i++ )
+		start[c[i].rgb[axis] + 1]++;
+	for( int v = 1; v < 257; v++ )
+		start[v] += start[v - 1];
+	for( int i = 0; i < n; i++ )
+		tmp[start[c[i].rgb[axis]]++] = c[i];
+	memcpy( c, tmp, n * sizeof( *c ));
 }
 
 static int R_StudioAtlasItemCmp( const void *a, const void *b )
@@ -5223,73 +5245,111 @@ static qboolean R_StudioAtlasFit( atlasitem_t **items, int n, int *outw, int *ou
 	return true;
 }
 
-// 256 colors for the page: median cut, weighted by pixels; lut[src] = palette index
-static void R_StudioAtlasPalette( atlascolor_t *c, int n, byte *pal, byte *lut )
+// 256 colors for the page: median cut, weighted by pixels; lut[src] = palette index.
+// tmp: room for n more colors. The boxes that can be split are in a heap by their
+// range: looking through all of them for each split was most of the time (~6 ms)
+typedef struct
 {
-	struct { int start, end, range, axis; } box[256];
-	int numboxes = 0;
+	int		start, end, range, axis;
+} atlasbox_t;
+
+static void R_StudioAtlasBoxRange( atlasbox_t *box, const atlascolor_t *c )
+{
+	byte lo[3] = { 255, 255, 255 }, hi[3] = { 0, 0, 0 };
+
+	for( int j = box->start; j < box->end; j++ )
+	{
+		for( int a = 0; a < 3; a++ )
+		{
+			lo[a] = Q_min( lo[a], c[j].rgb[a] );
+			hi[a] = Q_max( hi[a], c[j].rgb[a] );
+		}
+	}
+	box->axis = 0;
+	for( int a = 1; a < 3; a++ )
+		if( hi[a] - lo[a] > hi[box->axis] - lo[box->axis] ) box->axis = a;
+	box->range = hi[box->axis] - lo[box->axis];
+}
+
+static void R_StudioAtlasHeapPush( int *heap, int *nheap, const atlasbox_t *box, int b )
+{
+	int i = ( *nheap )++;
+
+	if( box[b].end - box[b].start <= 1 || box[b].range <= 0 )
+	{
+		( *nheap )--; // can't be split
+		return;
+	}
+
+	for( ; i > 0 && box[heap[( i - 1 ) / 2]].range < box[b].range; i = ( i - 1 ) / 2 )
+		heap[i] = heap[( i - 1 ) / 2];
+	heap[i] = b;
+}
+
+static int R_StudioAtlasHeapPop( int *heap, int *nheap, const atlasbox_t *box )
+{
+	const int top = heap[0];
+	const int last = heap[--( *nheap )];
+	int i = 0;
+
+	for( ;; )
+	{
+		int child = i * 2 + 1;
+
+		if( child >= *nheap )
+			break;
+		if( child + 1 < *nheap && box[heap[child + 1]].range > box[heap[child]].range )
+			child++;
+		if( box[heap[child]].range <= box[last].range )
+			break;
+		heap[i] = heap[child];
+		i = child;
+	}
+	if( *nheap > 0 )
+		heap[i] = last;
+
+	return top;
+}
+
+static void R_StudioAtlasPalette( atlascolor_t *c, int n, byte *pal, byte *lut, atlascolor_t *tmp )
+{
+	atlasbox_t box[256];
+	int heap[256], nheap = 0, numboxes = 1;
 
 	memset( pal, 0, 768 );
 
-	for( int b = 0; b < 256; b++ )
+	box[0].start = 0;
+	box[0].end = n;
+	R_StudioAtlasBoxRange( &box[0], c );
+	R_StudioAtlasHeapPush( heap, &nheap, box, 0 );
+
+	while( numboxes < 256 && nheap > 0 )
 	{
-		int changed = 0;
+		// split the box with the widest range at its weighted median
+		const int best = R_StudioAtlasHeapPop( heap, &nheap, box );
 
-		if( b > 0 )
+		R_StudioAtlasSortColors( c + box[best].start, box[best].end - box[best].start, box[best].axis, tmp );
+
+		uint total = 0, sum = 0;
+		for( int i = box[best].start; i < box[best].end; i++ )
+			total += c[i].weight;
+		int m = box[best].start + 1;
+		for( int i = box[best].start; i < box[best].end - 1; i++ )
 		{
-			// split the box with the widest range at its weighted median
-			int best = -1;
-			for( int i = 0; i < numboxes; i++ )
-				if( box[i].end - box[i].start > 1 && box[i].range > 0 && ( best < 0 || box[i].range > box[best].range ))
-					best = i;
-			if( best < 0 )
+			sum += c[i].weight;
+			m = i + 1;
+			if( sum * 2 >= total )
 				break;
-
-			atlas_sort_axis = box[best].axis;
-			qsort( c + box[best].start, box[best].end - box[best].start, sizeof( *c ), R_StudioAtlasColorCmp );
-
-			uint total = 0, sum = 0;
-			for( int i = box[best].start; i < box[best].end; i++ )
-				total += c[i].weight;
-			int m = box[best].start + 1;
-			for( int i = box[best].start; i < box[best].end - 1; i++ )
-			{
-				sum += c[i].weight;
-				m = i + 1;
-				if( sum * 2 >= total )
-					break;
-			}
-			box[numboxes].start = m;
-			box[numboxes].end = box[best].end;
-			box[best].end = m;
-			changed = best;
-			numboxes++;
 		}
-		else
-		{
-			box[0].start = 0;
-			box[0].end = n;
-			numboxes = 1;
-		}
+		box[numboxes].start = m;
+		box[numboxes].end = box[best].end;
+		box[best].end = m;
 
-		// ranges of the split box and the new one
-		for( int k = 0; k < 2; k++ )
-		{
-			const int i = k ? numboxes - 1 : changed;
-			byte lo[3] = { 255, 255, 255 }, hi[3] = { 0, 0, 0 };
-			for( int j = box[i].start; j < box[i].end; j++ )
-			{
-				for( int a = 0; a < 3; a++ )
-				{
-					lo[a] = Q_min( lo[a], c[j].rgb[a] );
-					hi[a] = Q_max( hi[a], c[j].rgb[a] );
-				}
-			}
-			box[i].axis = 0;
-			for( int a = 1; a < 3; a++ )
-				if( hi[a] - lo[a] > hi[box[i].axis] - lo[box[i].axis] ) box[i].axis = a;
-			box[i].range = hi[box[i].axis] - lo[box[i].axis];
-		}
+		R_StudioAtlasBoxRange( &box[best], c );
+		R_StudioAtlasBoxRange( &box[numboxes], c );
+		R_StudioAtlasHeapPush( heap, &nheap, box, best );
+		R_StudioAtlasHeapPush( heap, &nheap, box, numboxes );
+		numboxes++;
 	}
 
 	for( int i = 0; i < numboxes; i++ )
@@ -5313,7 +5373,7 @@ static int R_StudioAtlasBuildPage( const char *name, const byte *base, const mst
 {
 	byte *pixels = calloc( 1, w * rows );
 	uint *count = calloc( n * 256, sizeof( *count ));
-	atlascolor_t *colors = malloc( n * 256 * sizeof( *colors ));
+	atlascolor_t *colors = malloc( 2 * n * 256 * sizeof( *colors )); // and R_StudioAtlasPalette's
 	byte *lut = calloc( n, 256 );
 	byte pal[768];
 	int texnum = 0;
@@ -5365,7 +5425,7 @@ static int R_StudioAtlasBuildPage( const char *name, const byte *base, const mst
 			c->src = k * 256 + i;
 		}
 	}
-	R_StudioAtlasPalette( colors, numcolors, pal, lut );
+	R_StudioAtlasPalette( colors, numcolors, pal, lut, colors + n * 256 );
 
 	for( int k = 0; k < n; k++ )
 	{
@@ -5423,6 +5483,11 @@ static void R_StudioBuildAtlas( model_t *mod, studiohdr_t *phdr, const int *pixo
 		if( ptexture[i].index > 0 && ptexture[i].index < MAX_TEXTURES ) studio_atlas_slots[ptexture[i].index].atlas = 0;
 
 	if( !r_studio_atlas.value || phdr->numtextures < 2 )
+		return;
+
+	// loaded during play (Mod_LoadCold): a big model's pages took ~20 ms, its GE merges
+	// on the first draw ~10 more, a hitch each time. Its textures are drawn by themselves
+	if( ENGINE_GET_PARM( PARM_CONNSTATE ) == ca_active )
 		return;
 
 	// not view models: a part of v_gundor's skin (deluge_beta_v3) flickered to wrong

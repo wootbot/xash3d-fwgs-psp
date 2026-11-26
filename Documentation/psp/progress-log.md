@@ -1126,3 +1126,21 @@ Newest entries at the end. Plan and open work: [PLAN.md](../../PLAN.md). Search 
     reference parser of the whole file (2,532 WAVs), the ring byte by byte over loop and ring wraps with a
     lagging thread. On the PSP `hangar_loop.wav` (1.59 MB) and `compmoan_loop.wav` stream; 15 sounds took
     117 KB. The user heard no problem.
+- 2026-11-26: model hitches while walking on `dis_hl` (cold models loaded on first sight, `Mod_LoadCold`).
+  Measured on the main thread before: ~40 ms opening the header for `Mod_StudioHeader`, ~40 ms opening the
+  file plus the read (141 ms for the 1.2 MB `rmk_barney.mdl`), ~45 ms for a `T.mdl` (`w_medkit.mdl`: 57 ms
+  for a 4 KB file), then 30-64 ms parsing big models. Now:
+  - the AIO module has a slot per user (`PSP_AIO_SOUNDS`, `PSP_AIO_MODELS`), each with its own thread. The
+    model, then its `T.mdl`, are read into P5 RAM in the background (`Mod_StudioTexFile` hands the latter to
+    `Mod_LoadStudioModel`); the memory check uses the header in the read file. Files in archives load as before.
+  - `GL_AllocTexture` starts looking for a free slot at the lowest freed one (all ~1,000 from 0: 130 us).
+    `valloc` remembers the largest free block after a failed walk (with VRAM full, every texture walked the
+    table twice); the block table is in main RAM instead of the end of VRAM (16 KB of VRAM back). Palette
+    conversions have a fast path. A small texture: ~800 -> ~300 us.
+  - the atlas palette's median cut keeps the boxes in a heap (8.6x faster on the PC, slightly lower error).
+  - models loaded during play (`ca_active`) get no atlas pages: a big model's pages took ~20 ms and its GE
+    merges on the first draw up to 13 ms more. Map load still builds them.
+  Main thread per load on the same walk: `k_zombie` 41 -> 21.5 ms, `hlcoop_v2/barney` 64 -> 23 ms,
+  `w_medkit` 57 -> ~6 ms, `w_pistol18` ~85 -> 2 ms. The user: hitches still noticeable, much smaller.
+  Checked on the PC with ASan/UBSan: palette old against new, converter fast paths byte for byte, the VRAM
+  allocator under 400k random allocations and frees against a full walk.

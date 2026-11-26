@@ -168,6 +168,10 @@ static void Mod_FreeUserData( model_t *mod )
 	}
 }
 
+#if XASH_PSP
+static void Mod_ColdForget( model_t *mod );
+#endif
+
 /*
 ================
 Mod_FreeModel
@@ -183,6 +187,7 @@ void Mod_FreeModel( model_t *mod )
 	{
 #if XASH_PSP
 		PSP_MeWait();
+		Mod_ColdForget( mod );
 #endif
 		Mod_FreeUserData( mod );
 		Mem_FreePool( &mod->mempool );
@@ -719,38 +724,26 @@ qboolean Mod_MakeRoomFor( size_t size )
 	return ok;
 }
 
-static void Mod_Warm( model_t *mod )
+// the file is in buf (P5 RAM, the caller frees it): makes room for it and loads it.
+// texfile: its T.mdl when it has one and that's read already
+static void Mod_WarmFrom( model_t *mod, byte *buf, fs_offset_t length, byte *allocated, byte *texfile, fs_offset_t texsize )
 {
-	studiohdr_t hdr;
-	fs_offset_t filesize, length = 0;
-	char name[MAX_QPATH];
+	const studiohdr_t *hdr = (const studiohdr_t *)buf;
 	qboolean loaded = false;
-	int bodies;
-
-	Q_strncpy( name, mod->name, sizeof( name ));
-	COM_FixSlashes( name );
 
 	// failed: not again
 	mod->numplanes = -1;
-	if( !Mod_StudioHeader( name, &hdr, &filesize, &bodies ))
+	if( length < (fs_offset_t)sizeof( *hdr ) || hdr->ident != IDSTUDIOHEADER || hdr->version != STUDIO_VERSION )
 		return;
 
-	// what stays of the file in one piece, the file itself goes into P5 RAM
-	const size_t data = hdr.texturedataindex > 0 && hdr.texturedataindex < filesize ? hdr.texturedataindex : filesize;
+	// what stays of the file in one piece
+	const size_t data = hdr->texturedataindex > 0 && hdr->texturedataindex < length ? hdr->texturedataindex : length;
 
 	// a block for the texture conversions too (up to 256 KB): when one fails here it's a
 	// Host_Error (Mod_LoadOutOfMemory), with 2.4 MB free in pieces of < 300 KB
-	if( !Mod_MakeRoom( Mod_StudioCost( &hdr, filesize ) + MOD_MARGIN, Q_max( data + 64 * 1024, MOD_WARM_BLOCK )))
+	if( !Mod_MakeRoom( Mod_StudioCost( hdr, length ) + MOD_MARGIN, Q_max( data + 64 * 1024, MOD_WARM_BLOCK )))
 	{
 		// try again later
-		mod->numplanes = host.realtime + MOD_RETRY_TIME + 1.0f;
-		return;
-	}
-
-	Mem_SetSoftFail( true );
-	byte *buf = FS_LoadFileToPool( host.volatilepool, name, &length, false );
-	if( Mem_SetSoftFail( false ) || !buf )
-	{
 		mod->numplanes = host.realtime + MOD_RETRY_TIME + 1.0f;
 		return;
 	}
@@ -760,39 +753,185 @@ static void Mod_Warm( model_t *mod )
 	mod->textures = NULL;
 	mod->numtextures = 0;
 	mod_loading = mod;
-	mod_loading_buf = buf;
+	mod_loading_buf = allocated;
 
+	Mod_StudioTexFile( texfile, texsize );
 	Mod_LoadStudioModel( mod, buf, length, &loaded );
+	Mod_StudioTexFile( NULL, 0 );
 	if( loaded )
 		loaded = ref.dllFuncs.Mod_ProcessRenderData( mod, true, buf, length );
 	else mod->cache.data = NULL;
 
 	mod_loading = NULL;
-	Mem_Free( buf );
+	mod_loading_buf = NULL;
 	if( loaded )
 		mod->numplanes = 0;
+}
+
+// read here and now: a file in an archive
+static void Mod_Warm( model_t *mod )
+{
+	fs_offset_t length = 0;
+	char name[MAX_QPATH];
+
+	Q_strncpy( name, mod->name, sizeof( name ));
+	COM_FixSlashes( name );
+
+	Mem_SetSoftFail( true );
+	byte *buf = FS_LoadFileToPool( host.volatilepool, name, &length, false );
+	if( Mem_SetSoftFail( false ) || !buf )
+	{
+		mod->numplanes = buf ? host.realtime + MOD_RETRY_TIME + 1.0f : -1;
+		if( buf )
+			Mem_Free( buf );
+		return;
+	}
+
+	Mod_WarmFrom( mod, buf, length, buf, NULL, 0 );
+	Mem_Free( buf );
+}
+
+// the model being read by the AIO thread
+#define MOD_ALIGNED( p )	((byte *)(((uintptr_t)( p ) + 63 ) & ~63 ))
+
+static struct
+{
+	model_t	*mod;
+	byte	*buffer;	// the file
+	int	size;
+	byte	*texbuffer;	// its T.mdl
+	qboolean	texfile;	// that's being read
+} mod_aio;
+
+static void Mod_AioCancel( void )
+{
+	PSP_AioReset( PSP_AIO_MODELS );
+	if( mod_aio.buffer )
+	{
+		if( mod_loading_buf == mod_aio.buffer )
+			mod_loading_buf = NULL;
+		Mem_Free( mod_aio.buffer );
+	}
+	if( mod_aio.texbuffer )
+		Mem_Free( mod_aio.texbuffer );
+	Mod_StudioTexFile( NULL, 0 );
+	memset( &mod_aio, 0, sizeof( mod_aio ));
+}
+
+// a model without textures has them in its T.mdl: that's next
+static qboolean Mod_AioTexFile( model_t *mod )
+{
+	const studiohdr_t *hdr = (const studiohdr_t *)MOD_ALIGNED( mod_aio.buffer );
+	string diskpath;
+
+	if( mod_aio.size < (int)sizeof( *hdr ) || hdr->ident != IDSTUDIOHEADER || hdr->numtextures != 0 )
+		return false;
+
+	PSP_AioReset( PSP_AIO_MODELS );
+	mod_aio.texfile = true;
+
+	// or Mod_LoadStudioModel reads it
+	return g_fsapi.GetFullDiskPath( diskpath, sizeof( diskpath ), Mod_StudioTexName( mod->name ), false )
+		&& PSP_AioOpen( PSP_AIO_MODELS, diskpath );
+}
+
+// it's freed
+static void Mod_ColdForget( model_t *mod )
+{
+	if( mod && mod == mod_aio.mod )
+		Mod_AioCancel();
 }
 
 /*
 ==================
 Mod_LoadCold
 
-the models that were asked for, between two frames
+the models that were asked for, between two frames: the file is read in the
+background, the main thread only loads it (Mod_WarmFrom)
 ==================
 */
 void Mod_LoadCold( void )
 {
-	// one a frame
-	if( mod_numrequests > 0 )
+	model_t *mod = mod_aio.mod;
+
+	if( !mod )
 	{
-		model_t *mod = mod_requests[0];
+		string diskpath;
+		char name[MAX_QPATH];
 
-		mod_numrequests--;
-		memmove( mod_requests, mod_requests + 1, sizeof( mod_requests[0] ) * mod_numrequests );
+		while( !mod && mod_numrequests > 0 )
+		{
+			mod = mod_requests[0];
+			mod_numrequests--;
+			memmove( mod_requests, mod_requests + 1, sizeof( mod_requests[0] ) * mod_numrequests );
 
-		if( Mod_IsCold( mod ))
+			if( !Mod_IsCold( mod ))
+				mod = NULL;
+		}
+
+		if( !mod )
+			return;
+
+		Q_strncpy( name, mod->name, sizeof( name ));
+		COM_FixSlashes( name );
+
+		if( !g_fsapi.GetFullDiskPath( diskpath, sizeof( diskpath ), name, false ) || !PSP_AioOpen( PSP_AIO_MODELS, diskpath ))
+		{
 			Mod_Warm( mod );
+			return;
+		}
+
+		mod_aio.mod = mod;
+		return;
 	}
+
+	switch( PSP_AioState( PSP_AIO_MODELS ))
+	{
+	case PSP_AIO_OPEN:
+		{
+			const int size = PSP_AioSize( PSP_AIO_MODELS );
+			byte *buffer = NULL;
+
+			if( size > 0 )
+			{
+				Mem_SetSoftFail( true );
+				buffer = Mem_Malloc( host.volatilepool, size + 128 );
+				Mem_SetSoftFail( false );
+			}
+
+			if( !buffer )
+			{
+				mod->numplanes = size > 0 ? host.realtime + MOD_RETRY_TIME + 1.0f : -1;
+				break;
+			}
+
+			if( mod_aio.texfile )
+				mod_aio.texbuffer = buffer;
+			else mod_aio.buffer = buffer;
+			PSP_AioRead( PSP_AIO_MODELS, MOD_ALIGNED( buffer ));
+		}
+		return;
+	case PSP_AIO_DONE:
+		if( !mod_aio.texfile )
+		{
+			mod_aio.size = PSP_AioSize( PSP_AIO_MODELS );
+			if( Mod_AioTexFile( mod ))
+				return;
+		}
+		Mod_WarmFrom( mod, MOD_ALIGNED( mod_aio.buffer ), mod_aio.size, mod_aio.buffer,
+			mod_aio.texbuffer ? MOD_ALIGNED( mod_aio.texbuffer ) : NULL, mod_aio.texbuffer ? PSP_AioSize( PSP_AIO_MODELS ) : 0 );
+		break;
+	case PSP_AIO_FAILED:
+		// without its T.mdl: Mod_LoadStudioModel tries
+		if( mod_aio.texfile && mod_aio.buffer )
+			Mod_WarmFrom( mod, MOD_ALIGNED( mod_aio.buffer ), mod_aio.size, mod_aio.buffer, NULL, 0 );
+		else mod->numplanes = -1;
+		break;
+	default:
+		return;
+	}
+
+	Mod_AioCancel();
 }
 
 /*
@@ -816,7 +955,7 @@ qboolean Mod_Use( model_t *mod )
 	if( !Mod_IsCold( mod ))
 		return true;
 
-	if( mod->numplanes < 0 || mod->numplanes > host.realtime || mod_numrequests == MOD_REQUESTS )
+	if( mod == mod_aio.mod || mod->numplanes < 0 || mod->numplanes > host.realtime || mod_numrequests == MOD_REQUESTS )
 		return false;
 
 	for( int i = 0; i < mod_numrequests; i++ )
@@ -839,6 +978,7 @@ studio models of the last map that the next one doesn't have, before it's loaded
 void Mod_FreeUnlisted( qboolean (*listed)( const char *name ))
 {
 	mod_numrequests = 0;
+	Mod_AioCancel();
 
 	for( int i = 1; i < mod_numknown; i++ )
 	{

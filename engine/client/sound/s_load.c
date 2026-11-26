@@ -419,7 +419,7 @@ qboolean S_RequestSound( sfx_t *sfx )
 // the sounds they're for go, or the files; and the streams
 static void S_LoadCancel( void )
 {
-	PSP_AioReset();
+	PSP_AioReset( PSP_AIO_SOUNDS );
 	if( s_loadq.buffer )
 		Mem_Free( s_loadq.buffer );
 	s_loadq.buffer = NULL;
@@ -444,7 +444,7 @@ static void S_LoadCancel( void )
 // the next one in the queue
 static void S_LoadNext( void )
 {
-	PSP_AioReset();
+	PSP_AioReset( PSP_AIO_SOUNDS );
 	if( s_loadq.buffer )
 		Mem_Free( s_loadq.buffer );
 	s_loadq.buffer = NULL;
@@ -455,7 +455,7 @@ static void S_LoadNext( void )
 // the same one again, all of it this time
 static void S_LoadAgain( void )
 {
-	PSP_AioReset();
+	PSP_AioReset( PSP_AIO_SOUNDS );
 	if( s_loadq.buffer )
 		Mem_Free( s_loadq.buffer );
 	s_loadq.buffer = NULL;
@@ -510,7 +510,7 @@ void S_LoadThink( void )
 	sfx_t *sfx = s_loadq.queue[s_loadq.head % S_LOAD_QUEUE].sfx;
 	const qboolean wanted = !sfx->cache && !Q_strcmp( sfx->name, s_loadq.queue[s_loadq.head % S_LOAD_QUEUE].name );
 
-	switch( PSP_AioState( ))
+	switch( PSP_AioState( PSP_AIO_SOUNDS ))
 	{
 	case PSP_AIO_IDLE:
 		if( !wanted )
@@ -520,7 +520,7 @@ void S_LoadThink( void )
 		}
 
 		// in an archive, or not there
-		if( !S_LoadPath( sfx->name, diskpath ) || !PSP_AioOpen( diskpath ))
+		if( !S_LoadPath( sfx->name, diskpath ) || !PSP_AioOpen( PSP_AIO_SOUNDS, diskpath ))
 		{
 			s_loadq.head++;
 			s_loadq.nostream = false;
@@ -539,7 +539,7 @@ void S_LoadThink( void )
 		return;
 	case PSP_AIO_OPEN:
 		// only the header: the samples stay on the stick
-		if( wanted && !s_loadq.nostream && S_StreamIt( s_loadq.path, PSP_AioSize( )))
+		if( wanted && !s_loadq.nostream && S_StreamIt( s_loadq.path, PSP_AioSize( PSP_AIO_SOUNDS )))
 		{
 			Mem_SetSoftFail( true );
 			s_loadq.buffer = Mem_Malloc( host.volatilepool, S_STREAM_HEAD + S_STREAM_TAIL + 192 );
@@ -548,17 +548,17 @@ void S_LoadThink( void )
 			if( s_loadq.buffer )
 			{
 				s_loadq.probing = true;
-				PSP_AioReadEnds( S_LOAD_ALIGNED( s_loadq.buffer ), S_STREAM_HEAD, S_STREAM_TAIL );
+				PSP_AioReadEnds( PSP_AIO_SOUNDS, S_LOAD_ALIGNED( s_loadq.buffer ), S_STREAM_HEAD, S_STREAM_TAIL );
 				return;
 			}
 		}
 
 		Mem_SetSoftFail( true );
 		// the file in P5 RAM, if it fits there
-		if( wanted && PSP_AioSize() > 0 )
+		if( wanted && PSP_AioSize( PSP_AIO_SOUNDS ) > 0 )
 		{
-			if( S_MakeRoom( PSP_AioSize( )))
-				s_loadq.buffer = Mem_Malloc( host.volatilepool, PSP_AioSize() + 128 );
+			if( S_MakeRoom( PSP_AioSize( PSP_AIO_SOUNDS )))
+				s_loadq.buffer = Mem_Malloc( host.volatilepool, PSP_AioSize( PSP_AIO_SOUNDS ) + 128 );
 			if( !s_loadq.buffer )
 				S_Deny( sfx );
 		}
@@ -566,7 +566,7 @@ void S_LoadThink( void )
 
 		if( s_loadq.buffer )
 		{
-			PSP_AioRead( S_LOAD_ALIGNED( s_loadq.buffer ));
+			PSP_AioRead( PSP_AIO_SOUNDS, S_LOAD_ALIGNED( s_loadq.buffer ));
 			return;
 		}
 		break; // no memory, no sound this time
@@ -575,7 +575,7 @@ void S_LoadThink( void )
 		{
 			const byte *head = S_LOAD_ALIGNED( s_loadq.buffer );
 			wavdata_t *sc = S_StreamProbe( s_loadq.fullpath, head, S_STREAM_HEAD,
-				head + (( S_STREAM_HEAD + 63 ) & ~63 ), S_STREAM_TAIL, PSP_AioSize(), sndpool );
+				head + (( S_STREAM_HEAD + 63 ) & ~63 ), S_STREAM_TAIL, PSP_AioSize( PSP_AIO_SOUNDS ), sndpool );
 
 			if( !sc )
 			{
@@ -583,7 +583,7 @@ void S_LoadThink( void )
 				return;
 			}
 
-			Con_Reportf( "%s: streamed, %s\n", sfx->name, Q_memprint( PSP_AioSize( )));
+			Con_Reportf( "%s: streamed, %s\n", sfx->name, Q_memprint( PSP_AioSize( PSP_AIO_SOUNDS )));
 			sfx->cache = sc;
 		}
 		else if( wanted )
@@ -593,7 +593,7 @@ void S_LoadThink( void )
 
 			Q_snprintf( name, sizeof( name ), "#%s", s_loadq.path );
 			Mem_SetSoftFail( true );
-			sc = FS_LoadSound( name, S_LOAD_ALIGNED( s_loadq.buffer ), PSP_AioSize( ));
+			sc = FS_LoadSound( name, S_LOAD_ALIGNED( s_loadq.buffer ), PSP_AioSize( PSP_AIO_SOUNDS ));
 			if( !Mem_SetSoftFail( false ) || sc )
 				sfx->cache = S_ProcessSound( sc ? sc : S_CreateDefaultSound( ));
 			else S_Deny( sfx );

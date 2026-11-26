@@ -13,7 +13,9 @@
 #include <pspge.h>
 #include <stdlib.h>
 
-#define _MBEINVRAM
+// the block table in main RAM (16 KB): every valloc walks it, and the CPU reads
+// VRAM slowly (~150 us a texture with the table at the end of VRAM)
+//#define _MBEINVRAM
 //#define _DEBUG
 
 // Configure the memory to be managed
@@ -158,9 +160,12 @@ void* valloc( size_t size )
 	int bestblock = -1;
 	int bestblock_prev = 0;
 	int bestblock_size = __mem_num_blocks + 1;
+	int largest = 0; // all of them were looked at when none fits
 	while( i < __mem_num_blocks )
 	{
 		int csize = __BLOCK_GET_SIZE( __mem_blocks[i] );
+		if( __BLOCK_GET_FREEBLOCK( __mem_blocks[i] ) == 3 && csize > largest )
+			largest = csize;
 		if( __BLOCK_GET_FREEBLOCK( __mem_blocks[i] ) == 3 && csize >= bsize )
 		{
 			if( csize < bestblock_size )
@@ -179,6 +184,10 @@ void* valloc( size_t size )
 
 	if( bestblock < 0 )
 	{
+		// the next ones that don't fit fail without the walk (with VRAM full, it
+		// was done for every texture)
+		__largest_block = largest;
+		__largest_update = 0;
 #ifdef _DEBUG
 		printf( "Not enough memory to allocate %i bytes (largest: %i)!\n", size, vlargestblock());
 #endif

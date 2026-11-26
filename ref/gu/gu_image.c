@@ -44,6 +44,7 @@ static void GL_TempFree( void *p )
 static gl_texture_t	gl_textures[MAX_TEXTURES];
 static gl_texture_t*	gl_texturesHashTable[TEXTURES_HASH_SIZE];
 static uint		gl_numTextures;
+static uint		gl_freeTexture;	// no free slot below this one (GL_AllocTexture)
 static byte*		gl_palette_332 = NULL;
 uint			gl_texframe[MAX_TEXTURES];
 uint			gl_texgen;
@@ -667,10 +668,63 @@ PC_HWF - PSP Hardware format mask
 PC_SWF - Xash3d Software format mask
 ===============
 */
+// the palettes of every texture: the loop below took ~60 us for 256 colors
+static qboolean GL_PixelConverterFast( byte *dst, const byte *src, int size, int inFormat, int outFormat )
+{
+	const qboolean in24 = inFormat == PC_SWF( PF_INDEXED_24 ) || inFormat == PC_SWF( PF_RGB_24 );
+	const qboolean in32 = inFormat == PC_SWF( PF_INDEXED_32 ) || inFormat == PC_SWF( PF_RGBA_32 ) || inFormat == PC_HWF( GU_PSM_8888 );
+	const qboolean out32 = outFormat == PC_SWF( PF_INDEXED_32 ) || outFormat == PC_SWF( PF_RGBA_32 ) || outFormat == PC_HWF( GU_PSM_8888 );
+
+	if( in24 && out32 )
+	{
+		for( int i = 0; i < size; i++, src += 3, dst += 4 )
+		{
+			dst[0] = src[0];
+			dst[1] = src[1];
+			dst[2] = src[2];
+			dst[3] = 0xff;
+		}
+		return true;
+	}
+
+	if( !in32 )
+		return false;
+
+	switch( outFormat )
+	{
+	case PC_HWF( GU_PSM_5650 ):
+		for( int i = 0; i < size; i++, src += 4, dst += 2 )
+		{
+			dst[0] = (( src[0] >> 3 ) & 0x1f ) | (( src[1] << 3 ) & 0xe0 );
+			dst[1] = (( src[1] >> 5 ) & 0x07 ) | ( src[2] & 0xf8 );
+		}
+		return true;
+	case PC_HWF( GU_PSM_5551 ):
+		for( int i = 0; i < size; i++, src += 4, dst += 2 )
+		{
+			dst[0] = ( src[0] >> 3 ) | (( src[1] << 2 ) & 0xe0 );
+			dst[1] = (( src[1] >> 6 ) & 0x03 ) | (( src[2] >> 1 ) & 0x7c ) | ( src[3] & 0x80 );
+		}
+		return true;
+	case PC_HWF( GU_PSM_4444 ):
+		for( int i = 0; i < size; i++, src += 4, dst += 2 )
+		{
+			dst[0] = (( src[0] >> 4 ) & 0x0f ) | ( src[1] & 0xf0 );
+			dst[1] = (( src[2] >> 4 ) & 0x0f ) | ( src[3] & 0xf0 );
+		}
+		return true;
+	}
+
+	return false;
+}
+
 void GL_PixelConverter( byte *dst, const byte *src, int size, int inFormat, int outFormat )
 {
 	int	i;
 	byte	color[4];
+
+	if( GL_PixelConverterFast( dst, src, size, inFormat, outFormat ))
+		return;
 
 	color[0] = color[1] = color[2] = color[3] = 0xff;
 
@@ -2038,8 +2092,9 @@ static gl_texture_t *GL_AllocTexture( const char *name, texFlags_t flags )
 	gl_texture_t	*tex;
 	uint		i;
 
-	// find a free texture_t slot
-	for( i = 0, tex = gl_textures; i < gl_numTextures; i++, tex++ )
+	// find a free texture_t slot: the structures are big, looking at all of them
+	// from the start took ~130 us
+	for( i = gl_freeTexture, tex = gl_textures + i; i < gl_numTextures; i++, tex++ )
 		if( !tex->name[0] ) break;
 
 	if( i == gl_numTextures )
@@ -2056,6 +2111,7 @@ static gl_texture_t *GL_AllocTexture( const char *name, texFlags_t flags )
 	}
 
 	tex = &gl_textures[i];
+	gl_freeTexture = i + 1;
 
 	// copy initial params
 	Q_strncpy( tex->name, name, sizeof( tex->name ));
@@ -2124,6 +2180,7 @@ static void GL_DeleteTexture( gl_texture_t *tex )
 		else
 			free( tex->dstTexture );
 	}
+	gl_freeTexture = Q_min( gl_freeTexture, (uint)( tex - gl_textures ));
 	memset( tex, 0, sizeof( *tex ));
 }
 
@@ -2734,6 +2791,7 @@ void R_InitImages( void )
 	memset( gl_textures, 0, sizeof( gl_textures ));
 	memset( gl_texturesHashTable, 0, sizeof( gl_texturesHashTable ));
 	gl_numTextures = 0;
+	gl_freeTexture = 0;
 
 	// create unused 0-entry
 	Q_strncpy( gl_textures->name, "*unused*", sizeof( gl_textures->name ));
@@ -2778,6 +2836,7 @@ void R_ShutdownImages( void )
 	memset( gl_texturesHashTable, 0, sizeof( gl_texturesHashTable ));
 	memset( gl_textures, 0, sizeof( gl_textures ));
 	gl_numTextures = 0;
+	gl_freeTexture = 0;
 }
 
 /*

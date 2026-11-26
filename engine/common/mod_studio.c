@@ -953,6 +953,18 @@ Mod_StudioTexName
 extract texture filename from modelname
 ===============
 */
+#if XASH_PSP
+// the textures file, read already (Mod_LoadCold): used by the next Mod_LoadStudioModel
+static void *mod_texfile;
+static fs_offset_t mod_texfilesize;
+
+void Mod_StudioTexFile( void *buffer, fs_offset_t size )
+{
+	mod_texfile = buffer;
+	mod_texfilesize = size;
+}
+#endif
+
 const char *Mod_StudioTexName( const char *modname )
 {
 	static char	texname[MAX_QPATH+1];
@@ -1180,7 +1192,20 @@ void Mod_LoadStudioModel( model_t *mod, void *buffer, size_t buffersize, qboolea
 		fs_offset_t size2_len;
 		size_t size1 = 0, size2 = 0;
 
+#if XASH_PSP
+		void *texfile = mod_texfile;
+		void *buffer2;
+
+		mod_texfile = NULL;
+		if( texfile )
+		{
+			buffer2 = texfile;
+			size2_len = mod_texfilesize;
+		}
+		else buffer2 = FS_LoadFile( Mod_StudioTexName( mod->name ), &size2_len, false );
+#else
 		void *buffer2 = FS_LoadFile( Mod_StudioTexName( mod->name ), &size2_len, false );
+#endif
 		studiohdr_t *thdr = R_StudioLoadHeader( mod, buffer2, size2_len );
 
 		// NOTE: keep phdr->length + size1 + size2 from wrapping
@@ -1208,7 +1233,11 @@ void Mod_LoadStudioModel( model_t *mod, void *buffer, size_t buffersize, qboolea
 		}
 		else Con_Printf( S_WARN "%s: %s missing textures file\n", __func__, mod->name );
 
+#if XASH_PSP
+		if( buffer2 && buffer2 != texfile )
+#else
 		if( buffer2 )
+#endif
 			Mem_Free( buffer2 ); // release T.mdl
 	}
 #endif

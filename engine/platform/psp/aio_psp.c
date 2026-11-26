@@ -15,9 +15,9 @@ GNU General Public License for more details.
 
 /*
 Opening a file on the memory stick takes ~30 ms, reading it a few more. One
-file at a time: PSP_AioOpen, then PSP_AioRead once its size is known, or
-PSP_AioReset. The thread only waits in the kernel, it uses no engine or libc
-functions.
+file at a time in each slot (PSP_AIO_SOUNDS, PSP_AIO_MODELS): PSP_AioOpen, then
+PSP_AioRead once its size is known, or PSP_AioReset. A slot has a thread of its
+own, it only waits in the kernel and uses no engine or libc functions.
 */
 
 #include "common.h"
@@ -25,7 +25,7 @@ functions.
 #include <pspkernel.h>
 #include <unistd.h>
 
-static struct
+typedef struct
 {
 	SceUID		thread, sema;	// the semaphore: a command
 	volatile int	state;		// PSP_AIO
@@ -34,10 +34,15 @@ static struct
 	int		size;
 	byte		*buffer;
 	int		head, tail;	// PSP_AioReadEnds: bytes from the start and the end, 0 for all
-} aio = { -1, -1 };
+} psp_aio_t;
+
+static psp_aio_t aio_slots[PSP_AIO_SLOTS] = { { -1, -1 }, { -1, -1 } };
 
 static int PSP_AioThread( SceSize args, void *argp )
 {
+	psp_aio_t *const p = &aio_slots[*(const int *)argp];
+#define aio ( *p )
+
 	while( sceKernelWaitSema( aio.sema, 1, NULL ) >= 0 )
 	{
 		if( aio.state == PSP_AIO_OPENING )
@@ -87,20 +92,23 @@ static int PSP_AioThread( SceSize args, void *argp )
 	}
 
 	return 0;
+#undef aio
 }
 
-int PSP_AioState( void )
+#define aio aio_slots[slot]
+
+int PSP_AioState( int slot )
 {
 	return aio.state;
 }
 
-int PSP_AioSize( void )
+int PSP_AioSize( int slot )
 {
 	return aio.size;
 }
 
 // only when idle
-qboolean PSP_AioOpen( const char *path )
+qboolean PSP_AioOpen( int slot, const char *path )
 {
 	char cwd[MAX_SYSPATH];
 
@@ -119,7 +127,7 @@ qboolean PSP_AioOpen( const char *path )
 		if( aio.thread < 0 )
 			return false;
 
-		if( sceKernelStartThread( aio.thread, 0, NULL ) < 0 )
+		if( sceKernelStartThread( aio.thread, sizeof( slot ), &slot ) < 0 )
 		{
 			sceKernelDeleteThread( aio.thread );
 			aio.thread = -1;
@@ -143,7 +151,7 @@ qboolean PSP_AioOpen( const char *path )
 
 // PSP_AIO_OPEN: all of it into buffer, that stays until PSP_AIO_DONE or PSP_AIO_FAILED
 // and has whole cache lines of its own
-void PSP_AioRead( void *buffer )
+void PSP_AioRead( int slot, void *buffer )
 {
 	if( aio.state != PSP_AIO_OPEN )
 		return;
@@ -156,7 +164,7 @@ void PSP_AioRead( void *buffer )
 
 // PSP_AIO_OPEN: head bytes from the start into buffer, tail bytes from the end after
 // them (from the next cache line on); both no more than the file
-void PSP_AioReadEnds( void *buffer, int head, int tail )
+void PSP_AioReadEnds( int slot, void *buffer, int head, int tail )
 {
 	if( aio.state != PSP_AIO_OPEN || head <= 0 || tail <= 0 || head > aio.size || tail > aio.size )
 		return;
@@ -169,7 +177,7 @@ void PSP_AioReadEnds( void *buffer, int head, int tail )
 }
 
 // idle again, waits for what's being done
-void PSP_AioReset( void )
+void PSP_AioReset( int slot )
 {
 	while( aio.state == PSP_AIO_OPENING || aio.state == PSP_AIO_READING )
 		sceKernelDelayThread( 1000 );
