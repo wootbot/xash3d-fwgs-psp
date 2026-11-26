@@ -55,6 +55,14 @@ static inline model_t *Mod_Known( int i )
 	return &mod_chunks[i >> MOD_CHUNK_BITS][i & ( MOD_CHUNK_SIZE - 1 )];
 }
 
+#if XASH_PSP
+// the memory graph (psp_memgraph) goes through the models
+model_t *Mod_PSPKnown( int i )
+{
+	return i >= 0 && i < mod_numknown ? Mod_Known( i ) : NULL;
+}
+#endif
+
 static model_info_t *Mod_CRCInfo( const model_t *mod )
 {
 	for( int i = 0; i < ARRAYSIZE( mod_chunks ) && mod_chunks[i]; i++ )

@@ -560,6 +560,11 @@ all free blocks together, the part the arena hasn't grown to included
 */
 static size_t psp_heap_size; // at startup
 
+size_t PSP_HeapSize( void )
+{
+	return psp_heap_size;
+}
+
 size_t PSP_HeapFree( void )
 {
 	const size_t used = mallinfo().uordblks;
@@ -621,6 +626,7 @@ void PSP_RegisterCommands( void )
 	Cmd_AddCommand( "psp_meminfo", PSP_PrintMemInfo, "print free heap and kernel memory" );
 	PSP_NetRegisterCommands();
 	PSP_MeRegisterCommands();
+	PSP_MemGraphInit();
 	PSP_DbgConInit();
 }
 

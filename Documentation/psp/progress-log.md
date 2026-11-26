@@ -1096,3 +1096,10 @@ Newest entries at the end. Plan and open work: [PLAN.md](../../PLAN.md). Search 
   picked small mip levels much too early and hardly ever level 0. Default is now constant level 0
   (`gl_texture_lodfunc 1`, `gl_texture_lodbias 0`); the user confirmed it looks better. FCVAR_GLCONFIG:
   a saved config keeps the old values.
+- 2026-11-26: memory graph, `psp_memgraph 1` (`engine/platform/psp/memgraph_psp.c`): bars for the user RAM
+  (modules, the engine pools by name, textures, studio animations, heap and kernel free), the VRAM (walked by
+  block in `GU_MemStats`, an export of ref_gu: its other symbols are local) and the P5 RAM, updated every
+  0.5 s. Model and map pool names carry colour codes (`^2maps/x.bsp^7`). On `dis_hl` (33 MB BSP, 36k faces):
+  code 11.4 MB (3.3 MB text, 7.5 MB bss: `cl` 1.9 MB, the GU list 1 MB), map 12.4 MB (surfaces 3.2 MB,
+  extra surfaces 2.2 MB, nodes 1 MB), edicts 4.3 MB (packet ring 1.4 MB, 256 static slots 0.75 MB, chunks
+  of 16 entities at 3,000 bytes each).

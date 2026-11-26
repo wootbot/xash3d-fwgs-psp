@@ -85,6 +85,18 @@ static qboolean Mod_IsLoaded( const mod_handle_t *handle )
 	return false;
 }
 
+// a game library's module (server, client, menu), for the memory graph
+qboolean PSP_IsGameModule( int uid )
+{
+	for( const mod_handle_t *h = mod_list; h; h = h->next )
+	{
+		if( h->uid >= 0 && h->uid == uid )
+			return true;
+	}
+
+	return false;
+}
+
 // "path/libname.prx" -> "name"
 static void Mod_StaticName( const char *path, char *out, size_t size )
 {

@@ -570,6 +570,9 @@ void V_PostRender( void )
 		SCR_DrawEnts();
 		SCR_DrawNetGraph();
 		SCR_DrawUserCmd();
+#if XASH_PSP
+		PSP_DrawMemGraph();
+#endif
 		Joy_DrawDebug();
 		IN_GyroDrawDebug();
 		SV_DrawOrthoTriangles();

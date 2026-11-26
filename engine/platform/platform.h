@@ -193,6 +193,13 @@ void PSP_RegisterCommands( void );
 void PSP_DelayMicroseconds( int usec );
 void PSP_PrintMemInfo( void );
 size_t PSP_HeapFree( void );
+size_t PSP_HeapSize( void );
+// the memory graph (psp_memgraph), memgraph_psp.c
+void PSP_MemGraphInit( void );
+void PSP_DrawMemGraph( void );
+qboolean PSP_IsGameModule( int uid );
+struct model_s *Mod_PSPKnown( int i );
+void Mem_PSPForEachPool( void (*func)( const char *name, size_t realsize, qboolean isvolatile, void *ctx ), void *ctx );
 qboolean PSP_HeapHasBlock( size_t size );
 qboolean PSP_PlayerModelFits( const char *name );
 void PSP_VolatileInit( void );

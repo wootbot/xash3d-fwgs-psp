@@ -17,6 +17,7 @@ GNU General Public License for more details.
 #include <stdarg.h>
 #include "gu_local.h"
 #include "crclib.h"
+#include "platform/psp/memstats_psp.h"
 
 // upload scratch buffers come from the P5 RAM when possible: they are big and short-lived,
 // the heap is nearly full in game (the renderer is linked into the engine on the PSP)
@@ -1530,6 +1531,107 @@ static void GL_MapColdTextures( uint16_t *map )
 		if( tex->dstPalette && tex->dstPalette != gl_palette_332 && vchkptr( tex->dstPalette ))
 			map[((uint)tex->dstPalette / VRAM_BLOCK ) % VRAM_BLOCKS] = i | VRAM_PALETTE;
 	}
+}
+
+/*
+================
+GU_MemStats
+
+the memory graph (psp_memgraph): what the VRAM blocks hold, and the textures and
+palettes that are in RAM. Atlas parts are in their page, they count once
+================
+*/
+static int GL_MemKind( const gl_texture_t *tex )
+{
+	if( !Q_strncmp( tex->name, "*lightmap", 9 ))
+		return GUMEM_LIGHTMAPS;
+	if( Q_stristr( tex->name, ".mip" ))
+		return GUMEM_WORLD;
+	if( Q_stristr( tex->name, ".mdl" ) || !Q_strncmp( tex->name, "#atlas/", 7 ))
+		return GUMEM_MODELS;
+	if( Q_strnicmp( tex->name, "#HUD/", 5 ) && Q_stristr( tex->name, ".spr" ))
+		return GUMEM_SPRITES;
+	return GUMEM_IMAGES;
+}
+
+// the VRAM pointers of guRender may be uncached aliases
+#define GU_VRAM_ADDR( p )	((uint)( p ) & ~0x40000000u )
+
+void GU_MemStats( gu_memstats_t *out )
+{
+	uint16_t *map = GL_TempAlloc( VRAM_BLOCKS * sizeof( *map ));
+
+	memset( out, 0, sizeof( *out ));
+	if( map )
+		memset( map, 0, VRAM_BLOCKS * sizeof( *map ));
+
+	for( int i = 1; i < gl_numTextures; i++ )
+	{
+		const gl_texture_t *tex = &gl_textures[i];
+
+		if( tex->stride )
+			continue;
+
+		if( tex->dstTexture && tex->size )
+		{
+			if( !FBitSet( tex->flags, TF_IMG_INVRAM ))
+				out->ram[GL_MemKind( tex )] += tex->size;
+			else if( map )
+				map[((uint)tex->dstTexture / VRAM_BLOCK ) % VRAM_BLOCKS] = i;
+		}
+
+		if( tex->dstPalette && tex->dstPalette != gl_palette_332 )
+		{
+			if( !vchkptr( tex->dstPalette ))
+				out->ram[GUMEM_PALETTES] += PALETTE_SIZE;
+			else if( map )
+				map[((uint)tex->dstPalette / VRAM_BLOCK ) % VRAM_BLOCKS] = i | VRAM_PALETTE;
+		}
+	}
+
+	if( gl_palette_332 && !vchkptr( gl_palette_332 ))
+		out->ram[GUMEM_PALETTES] += PALETTE_SIZE;
+
+	void *ptr;
+	size_t bytes;
+	int isfree;
+
+	for( int block = 0, next; ( next = vnextblock( block, &ptr, &bytes, &isfree )) >= 0; block = next )
+	{
+		const uint addr = GU_VRAM_ADDR( ptr );
+		int kind = GUMEM_OTHER;
+
+		out->vram_total += bytes;
+		if( isfree )
+		{
+			out->vram_free += bytes;
+			continue;
+		}
+
+		if( addr == GU_VRAM_ADDR( guRender.draw_buffer ) || addr == GU_VRAM_ADDR( guRender.disp_buffer )
+			|| addr == GU_VRAM_ADDR( guRender.depth_buffer ))
+			kind = GUMEM_SCREEN;
+		else if( guRender.vert_vram && addr == GU_VRAM_ADDR( guRender.vert_vram ))
+			kind = GUMEM_VERTS;
+		else if( guRender.lightmap_vram && addr == GU_VRAM_ADDR( guRender.lightmap_vram ))
+			kind = GUMEM_LIGHTMAPS;
+		else if( gl_palette_332 && addr == GU_VRAM_ADDR( gl_palette_332 ))
+			kind = GUMEM_PALETTES;
+		else if( map )
+		{
+			const int owner = map[( addr / VRAM_BLOCK ) % VRAM_BLOCKS];
+
+			if( FBitSet( owner, VRAM_PALETTE ))
+				kind = GUMEM_PALETTES;
+			else if( owner && owner < gl_numTextures )
+				kind = GL_MemKind( &gl_textures[owner] );
+		}
+
+		out->vram[kind] += bytes;
+	}
+
+	if( map )
+		GL_TempFree( map );
 }
 
 /*
