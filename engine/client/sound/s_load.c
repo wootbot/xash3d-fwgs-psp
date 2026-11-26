@@ -169,7 +169,7 @@ for a new sound: the pistol stayed silent.
 
 =============================================================================
 */
-#define S_RESERVE		( 2 * 1024 * 1024 )
+#define S_RESERVE		( 1536 * 1024 )
 #define S_DENY_TIME		5.0f
 #define S_MAX_DENIED	16
 

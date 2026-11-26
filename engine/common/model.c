@@ -503,11 +503,12 @@ client library. Loading and freeing is only done between two frames (Mod_LoadCol
 #define MOD_REQUESTS	16
 #define MOD_IDLE_TIME	2.0f	// not used for that long: may be freed
 #define MOD_RETRY_TIME	1.0f
-#define MOD_MARGIN		( 2 * 1024 * 1024 )	// left for everything else
-#define MOD_WARM_BLOCK	( 384 * 1024 )	// in one piece for Mod_Warm
+#define MOD_MARGIN		( 1536 * 1024 )	// left for everything else, as S_RESERVE
+#define MOD_CONVERT_BLOCK	( 288 * 1024 )	// in one piece for a texture conversion (up to 256 KB) while loading
 
-// studio models don't use numleafs (here: when it was last used) and numplanes
-// (here: not loaded before this time, -1 never)
+// studio models don't use numleafs (here: when it was last used), numplanes
+// (here: not loaded before this time, -1 never) and numvertexes (here: KB it took
+// when it was loaded last, 0 not yet)
 
 static model_t *mod_requests[MOD_REQUESTS];
 static int mod_numrequests;
@@ -762,9 +763,16 @@ static qboolean Mod_KeepCold( model_t *mod, const char *name, file_t **f )
 static void Mod_Chill( model_t *mod )
 {
 	PSP_MeWait();
-	Con_Reportf( "%s is cold\n", mod->name );
+	const size_t before = PSP_HeapFree();
 	ref.dllFuncs.Mod_ProcessRenderData( mod, false, NULL, 0 );
 	Mem_FreePool( &mod->mempool );
+	const size_t after = PSP_HeapFree();
+	const size_t freed = after > before ? after - before : 0;
+
+	// the renderer's meshes too (built on the first draw): what it takes next time
+	if( freed > 0 )
+		mod->numvertexes = Q_max( mod->numvertexes, (int)(( freed + freed / 8 + 64 * 1024 ) >> 10 ));
+	Con_Reportf( "%s is cold, %s freed\n", mod->name, Q_memprint( freed ));
 	mod->mempool = Mem_AllocPool( va( "^2%s^7", mod->name ));
 	mod->cache.data = NULL;
 	mod->textures = NULL;
@@ -795,10 +803,26 @@ static qboolean Mod_ChillOldest( void )
 	return true;
 }
 
-// frees models until there is enough memory, and a block of that size in one piece
-static qboolean Mod_MakeRoom( size_t size, size_t block )
+// a block of that size, and another one besides it (0: none)
+static qboolean Mod_HasBlocks( size_t block, size_t other )
 {
-	while( PSP_HeapFree() < size || !PSP_HeapHasBlock( block ))
+	void *volatile p;
+	qboolean ok;
+
+	if( !other )
+		return PSP_HeapHasBlock( block );
+
+	p = malloc( block );
+	ok = p && PSP_HeapHasBlock( other );
+	free( p );
+
+	return ok;
+}
+
+// frees models until there is enough memory, and blocks of those sizes in one piece
+static qboolean Mod_MakeRoom( size_t size, size_t block, size_t other )
+{
+	while( PSP_HeapFree() < size || !Mod_HasBlocks( block, other ))
 	{
 		if( !Mod_ChillOldest( ) && !S_FreeIdleSound( ))
 			return false;
@@ -838,7 +862,7 @@ qboolean Mod_MakeRoomFor( size_t size )
 		return false;
 
 	active = true;
-	ok = Mod_MakeRoom( size, size );
+	ok = Mod_MakeRoom( size, size, 0 );
 	active = false;
 
 	return ok;
@@ -859,17 +883,26 @@ static void Mod_WarmFrom( model_t *mod, byte *buf, fs_offset_t length, byte *all
 	// what stays of the file in one piece
 	const size_t data = hdr->texturedataindex > 0 && hdr->texturedataindex < length ? hdr->texturedataindex : length;
 
-	// a block for the texture conversions too (up to 256 KB): when one fails here it's a
-	// Host_Error (Mod_LoadOutOfMemory), with 2.4 MB free in pieces of < 300 KB
-	if( !Mod_MakeRoom( Mod_StudioCost( hdr, length ) + MOD_MARGIN, Q_max( data + 64 * 1024, MOD_WARM_BLOCK )))
+	// the estimate is often twice what it takes (rmk_doc: over 1.2 MB, took ~0.6): once it
+	// was loaded, what it took then
+	const size_t cost = mod->numvertexes > 0 ? (size_t)mod->numvertexes * 1024 : Mod_StudioCost( hdr, length );
+	const size_t block = data + 4096;
+
+	// a block for the texture conversions too: when one fails here it's a Host_Error
+	// (Mod_LoadOutOfMemory), with 2.4 MB free in pieces of < 300 KB. Not in the same
+	// one: rmk_doc (~510 KB) waited for a 572 KB one with 3 MB free, the largest 552 KB
+	if( !Mod_MakeRoom( cost + MOD_MARGIN, block, MOD_CONVERT_BLOCK ))
 	{
 		// try again later
-		Con_Reportf( "%s: no room for now, %s free\n", mod->name, Q_memprint( PSP_HeapFree( )));
+		Con_Reportf( "%s: no room for now, %s free, %s needed%s\n", mod->name, Q_memprint( PSP_HeapFree( )),
+			Q_memprint( cost + MOD_MARGIN ), Mod_HasBlocks( block, MOD_CONVERT_BLOCK ) ? "" : va( ", no blocks of %s and %s", Q_memprint( block ), Q_memprint( MOD_CONVERT_BLOCK )));
 		mod->numplanes = host.realtime + MOD_RETRY_TIME + 1.0f;
 		return;
 	}
 
-	Con_Reportf( "loading %s, %s free\n", mod->name, Q_memprint( PSP_HeapFree( )));
+	const size_t before = PSP_HeapFree();
+
+	Con_Reportf( "loading %s, %s free\n", mod->name, Q_memprint( before ));
 	Mem_FreePool( &mod->mempool );
 	mod->textures = NULL;
 	mod->numtextures = 0;
@@ -886,7 +919,15 @@ static void Mod_WarmFrom( model_t *mod, byte *buf, fs_offset_t length, byte *all
 	mod_loading = NULL;
 	mod_loading_buf = NULL;
 	if( loaded )
+	{
+		const size_t after = PSP_HeapFree();
+		const size_t took = before > after ? before - after : 0;
+
 		mod->numplanes = 0;
+		// some to spare: the heap's free list is in pieces
+		mod->numvertexes = Q_max( mod->numvertexes, (int)(( took + took / 8 + 64 * 1024 ) >> 10 ));
+		Con_Reportf( "%s took %s (estimated %s)\n", mod->name, Q_memprint( took ), Q_memprint( Mod_StudioCost( hdr, length )));
+	}
 }
 
 // read here and now: a file in an archive
