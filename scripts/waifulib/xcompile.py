@@ -19,6 +19,7 @@ from waflib import Logs, TaskGen
 from waflib.Tools import c_config
 from collections import OrderedDict
 import os
+import re
 import sys
 
 ANDROID_NDK_ENVVARS = ['ANDROID_NDK_HOME', 'ANDROID_NDK']
@@ -675,6 +676,8 @@ class PSP:
 		cflags += ['-I%s' % (os.path.join(self.pspsdk_path, 'include'))]
 		cflags += ['-I.']
 		cflags += ['-D_PSP_FW_VERSION=%s' % self.fw_version, '-G0']
+		# with --gc-sections, unused functions and data of the engine and its libraries are left out
+		cflags += ['-ffunction-sections', '-fdata-sections']
 		# psp-gcc makes int32_t a long, unlike every other 32-bit target the engine is built for,
 		# breaking printf formats and int/int32_t pointer compatibility all over the code.
 		# Both are 32-bit on MIPS, so make it an int, newlib's headers follow GCC's macros.
@@ -695,11 +698,26 @@ class PSP:
 		linkflags = []
 		return linkflags
 
+	def gc_linkfile(self):
+		# the SDK's PRX linker script, with KEEP on the import and export tables: nothing
+		# refers to them, --gc-sections would drop them (and the PRX would import nothing)
+		src = os.path.join(self.pspsdk_path, 'lib/linkfile.prx')
+		dst = self.ctx.bldnode.make_node('linkfile_gc.prx')
+		sections = re.compile(r'\s*\.(lib\.(ent|stub)(\.top|\.btm)?|rodata\.sce(Resident|Vstub))\s+:')
+		lines = []
+		with open(src) as f:
+			for line in f.read().splitlines():
+				if sections.match(line):
+					line = re.sub(r'(\*\((?:SORT\()?\.[A-Za-z.*]+\)?\))', r'KEEP(\1)', line)
+				lines.append(line)
+		dst.write('\n'.join(lines) + '\n')
+		return dst.abspath()
+
 	def ldflags(self):
 		ldflags = []
 		if self.build_prx:
 			ldflags += ['-specs=%s' % os.path.join(self.pspsdk_path, 'lib/prxspecs')]
-			ldflags += ['-Wl,-q,-T%s' % os.path.join(self.pspsdk_path, 'lib/linkfile.prx')]
+			ldflags += ['-Wl,-q,-T%s' % self.gc_linkfile(), '-Wl,--gc-sections']
 		ldflags += ['-L%s' % os.path.join(self.pspsdk_path, 'lib')]
 		ldflags += ['-L.']
 		return ldflags
