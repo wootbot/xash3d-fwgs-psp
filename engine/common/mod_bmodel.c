@@ -759,6 +759,72 @@ static void Mod_DropMipTex( dbspmodel_t *bmod )
 	bmod->miptex_index = -1;
 }
 
+static mip_t mod_streamed_mip;	// as in the file, the data may be smaller (Mod_StreamSmallMipTex)
+static qboolean mod_streamed_small;
+
+static qboolean Mod_LooksLikeWaterTexture( const char *name );
+
+/*
+=================
+Mod_StreamSmallMipTex
+
+the renderer limits the map's textures to gu_texture_mapsize (Mod_LimitTextureSize)
+and makes them smaller from the first level: a level of the file that size is read
+instead (three quarters less for 256 to 128, at the stick's 4 MB/s), and made the
+first level of a mip_t of that size, its smaller levels are what the file has and
+zeros (only the first one is used). Not for textures whose levels the renderer
+doesn't take as they are: sizes that aren't powers of two, masked ones (the
+levels' colours blend into the transparent one), skies and water
+=================
+*/
+static byte *Mod_StreamSmallMipTex( dbspmodel_t *bmod, const mip_t *mip, fs_offset_t fileofs, fs_offset_t left )
+{
+	const int limit = Cvar_VariableInteger( "gu_texture_mapsize" );
+	const uint w = mip->width, h = mip->height;
+	int k = 0;
+
+	if( !bmod->isworld || limit <= 0 || !w || !h || ( w & ( w - 1 )) || ( h & ( h - 1 )) || w > 4096 || h > 4096 )
+		return NULL;
+
+	if( mip->name[0] == '{' || !Q_strnicmp( mip->name, "sky", 3 ) || Mod_LooksLikeWaterTexture( mip->name ))
+		return NULL;
+
+	// the file's levels, one after another
+	const size_t full = (size_t)w * h;
+	if( mip->offsets[0] != sizeof( *mip ) || mip->offsets[1] != mip->offsets[0] + full
+		|| mip->offsets[2] != mip->offsets[1] + full / 4 || mip->offsets[3] != mip->offsets[2] + full / 16 )
+		return NULL;
+
+	// the renderer halves both until both fit, GL_SetTextureDimensions
+	while( k < 3 && (( w >> k ) > limit || ( h >> k ) > limit ) && ( w >> ( k + 1 )) >= 16 && ( h >> ( k + 1 )) >= 16 )
+		k++;
+
+	const size_t end = sizeof( *mip ) + (( full * 85 ) >> 6 );
+	if( !k || (fs_offset_t)end > left )
+		return NULL;
+
+	const uint sw = w >> k, sh = h >> k;
+	const size_t small = (size_t)sw * sh;
+	const size_t levels = end - mip->offsets[k]; // what's left of the file's
+	const size_t palofs = sizeof( *mip ) + (( small * 85 ) >> 6 );
+	const size_t size = palofs + MIPTEX_CUSTOM_PALETTE_SIZE_BYTES;
+	byte *buf = Mem_Calloc( host.volatilepool, size );
+	mip_t *out = (mip_t *)buf;
+
+	*out = *mip;
+	out->width = sw;
+	out->height = sh;
+	out->offsets[0] = sizeof( *mip );
+	out->offsets[1] = out->offsets[0] + small;
+	out->offsets[2] = out->offsets[1] + small / 4;
+	out->offsets[3] = out->offsets[2] + small / 16;
+
+	Mod_StreamRead( buf + sizeof( *mip ), fileofs + mip->offsets[k], levels );
+	Mod_StreamRead( buf + palofs, fileofs + end, Q_min( (fs_offset_t)MIPTEX_CUSTOM_PALETTE_SIZE_BYTES, left - (fs_offset_t)end ));
+
+	return buf;
+}
+
 static const byte *Mod_StreamMipTex( dbspmodel_t *bmod, int i, mip_t *out )
 {
 	if( bmod->miptex_index != i || !bmod->miptex )
@@ -774,6 +840,16 @@ static const byte *Mod_StreamMipTex( dbspmodel_t *bmod, int i, mip_t *out )
 			return NULL;
 
 		Mod_StreamRead( &mip, bmod->lumps[lump].fileofs + ofs, sizeof( mip ));
+		mod_streamed_mip = mip;
+		mod_streamed_small = false;
+
+		if( mip.offsets[0] > 0 && ( bmod->miptex = Mod_StreamSmallMipTex( bmod, &mip, bmod->lumps[lump].fileofs + ofs, left )))
+		{
+			mod_streamed_small = true;
+			bmod->miptex_index = i;
+			memcpy( out, &mod_streamed_mip, sizeof( *out ));
+			return bmod->miptex;
+		}
 
 		// with its palette, if there is one
 		uint64_t size = sizeof( mip );
@@ -790,7 +866,7 @@ static const byte *Mod_StreamMipTex( dbspmodel_t *bmod, int i, mip_t *out )
 		bmod->miptex_index = i;
 	}
 
-	memcpy( out, bmod->miptex, sizeof( *out ));
+	memcpy( out, &mod_streamed_mip, sizeof( *out ));
 	return bmod->miptex;
 }
 #else
@@ -1862,6 +1938,99 @@ static float Mod_PointVecsProduct( const float *point, const float *vecs )
 	return res;
 }
 
+#if XASH_PSP
+/*
+=================
+Mod_PointVecsNear
+
+Mod_PointVecsProduct takes ~6 us in software doubles, 4 times per vertex: 4 s for
+a big map. The float sum gives the same where it's exact, and where it's far enough
+from the multiples of step that the extents are rounded to (err bounds how far off
+it is, step a power of two: val - floor( val / step ) * step is exact then).
+Both tests hold whatever order -Ofast adds the terms in
+=================
+*/
+// significant bits of f, and the exponent of its lowest one; false for denormals, inf, nan
+static qboolean Mod_FloatBits( float f, int *bits, int *low )
+{
+	uint u;
+
+	memcpy( &u, &f, sizeof( u ));
+
+	const int e = ( u >> 23 ) & 0xff;
+
+	if( !( u & 0x7fffffff ))
+	{
+		*bits = 0;
+		return true;
+	}
+
+	if( e == 0 || e == 0xff )
+		return false;
+
+	const int tz = __builtin_ctz(( u & 0x7fffff ) | 0x800000 );
+
+	*bits = 24 - tz;
+	*low = e - 127 - 23 + tz;
+	return true;
+}
+
+static qboolean Mod_PointVecsExact( const float *point, const float *vecs, const float *t, float total )
+{
+	int low = 1000, bits, l;
+
+	for( int i = 0; i < 4; i++ )
+	{
+		int pb, vb;
+
+		// a product of a and b bits fits in a float
+		if( i < 3 && ( !Mod_FloatBits( point[i], &pb, &l ) || !Mod_FloatBits( vecs[i], &vb, &l ) || pb + vb > 24 ))
+			return false;
+
+		if( !Mod_FloatBits( t[i], &bits, &l ))
+			return false;
+		if( bits )
+			low = Q_min( low, l );
+	}
+
+	// all the sums are multiples of 2^low below 2^(low + 24), total is rounded: one bit to spare
+	const int e = low + 23 + 127;
+
+	if( e >= 255 )
+		return true;
+	if( e <= 0 )
+		return false;
+
+	const uint u = (uint)e << 23;
+	float limit;
+
+	memcpy( &limit, &u, sizeof( limit ));
+	return total < limit;
+}
+
+static float Mod_PointVecsNear( const float *point, const float *vecs, int step )
+{
+	const float t[4] = { point[0] * vecs[0], point[1] * vecs[1], point[2] * vecs[2], vecs[3] };
+	const float val = t[0] + t[1] + t[2] + t[3];
+	const float total = fabsf( t[0] ) + fabsf( t[1] ) + fabsf( t[2] ) + fabsf( t[3] );
+
+	if( Mod_PointVecsExact( point, vecs, t, total ))
+		return val;
+
+	if( step > 0 && !( step & ( step - 1 )))
+	{
+		const float err = total * ( 1.0f / ( 1 << 20 ));
+		const float r = val - floorf( val / step ) * step;
+
+		// several of them are compared for the extents: far from the multiples by more than their error
+		if( r > 4.0f * err && step - r > 4.0f * err )
+			return val;
+	}
+
+	return Mod_PointVecsProduct( point, vecs );
+}
+#endif
+
 /*
 =================
 Mod_CalcSurfaceExtents
@@ -1918,6 +2087,8 @@ static void Mod_CalcSurfaceExtents( model_t *mod, msurface_t *surf, const dbspmo
 		{
 #if 0 // causes misaligned lightmap on ramp on cs_havana.bsp in either release i386 build or in -ffast-math build
 			val = DotProductPrecise( v->position, surf->texinfo->vecs[j] ) + surf->texinfo->vecs[j][3];
+#elif XASH_PSP
+			val = Mod_PointVecsNear( v->position, surf->texinfo->vecs[j], sample_size );
 #else
 			val = Mod_PointVecsProduct( v->position, surf->texinfo->vecs[j] );
 #endif
@@ -1925,10 +2096,18 @@ static void Mod_CalcSurfaceExtents( model_t *mod, msurface_t *surf, const dbspmo
 			maxs[j] = Q_max( val, maxs[j] );
 		}
 
+#if XASH_PSP
+		// only world luxels have extents of their own
+		if( !FBitSet( tex->flags, TEX_WORLD_LUXELS ))
+			continue;
+#endif
+
 		for( int j = 0; j < 2; j++ )
 		{
 #if 0 // same as above, therefore disabled
 			val = DotProductPrecise( v->position, info->lmvecs[j] ) + info->lmvecs[j][3];
+#elif XASH_PSP
+			val = Mod_PointVecsNear( v->position, info->lmvecs[j], 1 );
 #else
 			val = Mod_PointVecsProduct( v->position, info->lmvecs[j] );
 #endif
@@ -3191,6 +3370,11 @@ static void Mod_LoadTextureData( model_t *mod, dbspmodel_t *bmod, int textureInd
 		Q_snprintf( texName, sizeof( texName ), "#%s:%s.mip", loadstat.name, mipTex.name );
 		Image_SetForceFlags( texture_force_flags | IL_HOST_ENDIAN );
 		texture->gl_texturenum = ref.dllFuncs.GL_LoadTexture( texName, mipRaw, size, txFlags );
+#if MOD_STREAM_BSP
+		// a smaller level was read: the size it has in the map
+		if( mod_bspfile && mod_streamed_small && texture->gl_texturenum )
+			ref.dllFuncs.R_OverrideTextureSourceSize( texture->gl_texturenum, mipTex.width, mipTex.height );
+#endif
 	}
 
 	// If texture is completely missed:
@@ -3298,22 +3482,30 @@ static void Mod_LimitTextureSize( model_t *mod, dbspmodel_t *bmod )
 	if( !bmod->isworld || Host_IsDedicated( ))
 		return;
 
+	// the sizes, read once: a header from the stick takes ~1 ms
+	uint *dims = Mem_Calloc( host.volatilepool, sizeof( *dims ) * 2 * Q_max( 1, mod->numtextures ));
+
+	for( int i = 0; i < mod->numtextures; i++ )
+	{
+		const int ofs = bmod->textures->dataofs[i];
+		mip_t mip;
+
+		if( ofs < 0 || (size_t)ofs + sizeof( mip ) > bmod->texdatasize )
+			continue;
+
+		Mod_CopyLumpPart( bmod, ofs, &mip, sizeof( mip ));
+		dims[i * 2 + 0] = mip.width;
+		dims[i * 2 + 1] = mip.height;
+	}
+
 	for( size = 256; size > 64; size >>= 1 )
 	{
 		size_t total = 0;
 
 		for( int i = 0; i < mod->numtextures; i++ )
 		{
-			const int ofs = bmod->textures->dataofs[i];
-			mip_t mip;
-
-			if( ofs < 0 || (size_t)ofs + sizeof( mip ) > bmod->texdatasize )
-				continue;
-
-			Mod_CopyLumpPart( bmod, ofs, &mip, sizeof( mip ));
-
 			// with mipmaps
-			const size_t pixels = (size_t)Q_min( mip.width, size ) * Q_min( mip.height, size );
+			const size_t pixels = (size_t)Q_min( dims[i * 2 + 0], size ) * Q_min( dims[i * 2 + 1], size );
 			total += pixels + pixels / 3;
 		}
 
@@ -3322,6 +3514,7 @@ static void Mod_LimitTextureSize( model_t *mod, dbspmodel_t *bmod )
 			break;
 	}
 
+	Mem_Free( dims );
 	Cvar_SetValue( "gu_texture_mapsize", size );
 }
 #endif
@@ -4393,6 +4586,60 @@ static void Mod_SwapBSPLumps( byte *mod_base, size_t bufferlen )
 	}
 }
 
+#if XASH_PSP
+/*
+=================
+the map's checksum reads all of it, 8 s for a big map from the memory stick, before
+it's loaded (and read again). It's kept in MAPCRC_FILE with the file's size and time
+=================
+*/
+#define MAPCRC_FILE "mapcrc.lst"
+
+static qboolean Mod_MapCRCKnown( const char *filename, long size, int mtime, dword *crcvalue )
+{
+	fs_offset_t len;
+	char *buf = (char *)FS_LoadFile( MAPCRC_FILE, &len, true );
+	qboolean found = false;
+
+	if( !buf )
+		return false;
+
+	for( char *line = buf, *end = buf + len, *next; line < end; line = next )
+	{
+		char name[MAX_QPATH];
+		long s;
+		int t;
+		uint c;
+
+		next = memchr( line, '\n', end - line );
+		if( !next )
+			break;
+		*next++ = 0;
+
+		// the last one of the name counts
+		if( sscanf( line, "%63s %ld %d %x", name, &s, &t, &c ) == 4 && !Q_stricmp( name, filename ) && s == size && t == mtime )
+		{
+			*crcvalue = c;
+			found = true;
+		}
+	}
+
+	Mem_Free( buf );
+	return found;
+}
+
+static void Mod_MapCRCRemember( const char *filename, long size, int mtime, dword crcvalue )
+{
+	file_t *f = FS_Open( MAPCRC_FILE, "a", true );
+
+	if( !f )
+		return;
+
+	FS_Printf( f, "%s %ld %d %08x\n", filename, size, mtime, (uint)crcvalue );
+	FS_Close( f );
+}
+#endif
+
 /*
 =================
 CRC32_MapFile
@@ -4411,6 +4658,14 @@ qboolean CRC32_MapFile( dword *crcvalue, const char *filename, qboolean multipla
 		*crcvalue = (('H'<<24)+('S'<<16)+('A'<<8)+'X');
 		return true;
 	}
+
+#if XASH_PSP
+	const long size = FS_FileSize( filename, false );
+	const int mtime = FS_FileTime( filename, false );
+
+	if( size > 0 && Mod_MapCRCKnown( filename, size, mtime, crcvalue ))
+		return true;
+#endif
 
 	file_t *f = FS_Open( filename, "rb", false );
 	if( !f )
@@ -4466,6 +4721,10 @@ qboolean CRC32_MapFile( dword *crcvalue, const char *filename, qboolean multipla
 	}
 
 	FS_Close( f );
+#if XASH_PSP
+	if( size > 0 )
+		Mod_MapCRCRemember( filename, size, mtime, *crcvalue );
+#endif
 
 	return true;
 }
