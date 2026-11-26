@@ -78,6 +78,8 @@ Frame budget at 60 fps (16.7 ms) for the ceiling scene, roughly:
       then, 60-63 after (2026-11-25). Options: make them on the idle ME, or a file of them made on the PC
       (same code) plus the run-time path for unknown models.
 - [x] Sounds load in the background, decals with the map: no frames over ~35 ms in the blastcorpse1 fight.
+- [~] Map load time: `dis_hl` 56 -> 23 s from connect to in game (2026-11-26, see the progress log). Left:
+      the sky's quantization (1.6 s), lightmap pages (~1 s), opens and reads of what's needed.
 - [x] Memory in the stress scene: 7 MB left (2026-11-24).
 - [~] Big maps: `deluge_beta_v3` (25 MB) loads and runs, 56-61 fps at its main start depending on the
       monsters about (38 before 2026-11-25), the other 7 tested places 63-188. Left: that start always over

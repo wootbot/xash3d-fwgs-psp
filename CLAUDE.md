@@ -129,6 +129,8 @@ Docker Desktop must be in **Linux containers** mode.
   XMB with USB unplugged): the game joins Wi-Fi at startup and talks to `scripts/psp/dbgcon.py` on the PC.
   - `py -I scripts/psp/dbgcon.py listen <psp ip>` (run in the background): console output, watchdog and
     stall reports go to `build-psp/dbgcon.log`.
+  - `dbgcon_time 1` (console) starts every line of the log with the PSP's time in ms: phases of a
+    load or a hitch can be timed from the log.
   - `dbgcon.py cmd "<console command>"` runs a command. Wait for output from the game before sending the
     first one (packets sent before it's up are lost).
   - `dbgcon.py update <psp ip> build-psp/EBOOT.PBP` pushes a new build over TCP; the game writes it to

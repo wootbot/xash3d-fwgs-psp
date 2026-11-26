@@ -1165,3 +1165,26 @@ Next play session: 0 skipped sounds, weapon sounds play.
 - 2026-11-26: a medkit (`remakeitem.mdl`) drawn with the checkerboard: `dis_hl` took all 1,536 texture
   slots while connecting, textures after that got the default one. `MAX_TEXTURES` is 2048 (~310 bytes a
   slot with the per-texture tables, ~160 KB); no more warnings, no missing textures.
+
+## 2026-11-26: map load 56 -> 23 s
+
+From `connect` to in game on `dis_hl` (32 MB BSP, 374 textures, ~140 models and sprites, the server's
+download of two missing .ogg fails as before). Measured with `dbgcon_time 1` (new: every console line
+starts with the time in ms) and TEMP counters of file opens, stats, reads and directory listings per phase:
+
+| phase | before | after | what it was |
+|---|---|---|---|
+| map checksum | 8.9 s | 0.08 s | `CRC32_MapFile` read all 32 MB (~4.4 MB/s, 64 KB reads aren't faster than 2 KB): kept in `mapcrc.lst` by size and time; the first connect to a map still pays it |
+| resource check | 2.35 s | 1.43 s | directory listings: the same directory under three spellings (`valve/../valve_downloads/...`), now canonical |
+| BSP textures | 11.2 s | 3.7 s | 25 MB read: only the level the renderer keeps (8.4 MB); DXT1 of the world textures ~9 ms each with ~6 integer divisions a pixel in its first level: divisions gone, the blocks on the ME |
+| BSP surfaces | 4.7 s | 0.8 s | `Mod_PointVecsProduct` in software doubles 4 times a vertex: float where provably the same |
+| before the precache | 1.3 s | 1.1 s | `R_PrebuildSwitches` scanned each switchable layer per luxel; the rest is building the lightmap pages |
+| precache | 16.4 s | 5.5 s | every open also stat'ed the file (~15 ms each); every model was opened by `Mod_OpenMap` first; cold models were opened 2-3 times and read whole for their bounds |
+
+- Checked on the PC before the PSP: the extents (3.5 M faces of 82 maps, -O2 and -Ofast), the DXT1
+  pipeline (3,200 size/level combinations), the box filter (10,404), the cold bounds cut (398 models),
+  the path canonicalization. On the PSP a TEMP check compressed each ME job again on the main CPU:
+  348 of 348 the same.
+- Left: the sky's 6 RGB faces are quantized to 8 bits, ~270 ms each (1.6 s, NeuQuant); DXT1 would take
+  ~16 ms each but looks different. Building the lightmap pages ~1 s. Opens (~17 ms each) and reads
+  (~4.4 MB/s) of what's needed. Network round trips ~3 s.
