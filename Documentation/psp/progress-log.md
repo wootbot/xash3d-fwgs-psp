@@ -1201,3 +1201,7 @@ starts with the time in ms) and TEMP counters of file opens, stats, reads and di
 - `gl_texture_lodslope` read 0.3 on the PSP: a value tried once stayed in `ref_gu.cfg` over every
   default since (the 0.1 above never applied). The three LOD cvars aren't saved any more; the slope
   is 0.05 (each level twice as far away as with 0.1).
+
+- Rejoining dis_hl after playing a while: Host_Error, out of memory for the ~1 MB world node table
+  (gu_rsurf.c). A same-map rejoin keeps the world, 6.5 MB free in pieces (17 MB on a fresh load).
+  The table is optional (this map never fits it anyway): malloc, without it R_RecursiveWorldNode walks.
