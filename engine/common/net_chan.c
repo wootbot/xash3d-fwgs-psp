@@ -73,6 +73,15 @@ static int Netchan_BZ2Decompress( char *dest, unsigned int *destLen, char *sourc
 }
 
 #define BZ2_bzBuffToBuffDecompress Netchan_BZ2Decompress
+
+// no compressor (~30 KB of code): the callers then send the data uncompressed,
+// GoldSrc servers take either
+static int Netchan_BZ2NoCompress( char *dest, unsigned int *destLen, char *source, unsigned int sourceLen, int blockSize100k, int verbosity, int workFactor )
+{
+	return BZ_CONFIG_ERROR;
+}
+
+#define BZ2_bzBuffToBuffCompress Netchan_BZ2NoCompress
 #endif // XASH_PSP
 #endif // !XASH_DEDICATED
 
