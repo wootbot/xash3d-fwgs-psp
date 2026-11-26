@@ -1188,3 +1188,16 @@ starts with the time in ms) and TEMP counters of file opens, stats, reads and di
 - Left: the sky's 6 RGB faces are quantized to 8 bits, ~270 ms each (1.6 s, NeuQuant); DXT1 would take
   ~16 ms each but looks different. Building the lightmap pages ~1 s. Opens (~17 ms each) and reads
   (~4.4 MB/s) of what's needed. Network round trips ~3 s.
+
+## 2026-11-26: invisible enemies in dis_hl, mip slope that never applied
+
+- Enemies (`rmk_doc`) weren't drawn: their load waited for memory for minutes (`no room for now`, ~3 MB
+  free). Three causes: the cost estimate is often twice what a model takes (rmk_doc over 1.2 MB, took
+  ~0.9 with its meshes); models and sounds each left 2 MB alone; the file's part and the texture
+  conversion buffer were asked for as one block (572 KB, the largest free one 552 KB). Now a model
+  counts what it took when it was loaded or freed before, both reserves are 1.5 MB (`S_KEEP_CACHED`
+  stays 2 MB), the two blocks are tested separately, and `no room for now` says what's missing.
+  The user: enemies appear normally.
+- `gl_texture_lodslope` read 0.3 on the PSP: a value tried once stayed in `ref_gu.cfg` over every
+  default since (the 0.1 above never applied). The three LOD cvars aren't saved any more; the slope
+  is 0.05 (each level twice as far away as with 0.1).
