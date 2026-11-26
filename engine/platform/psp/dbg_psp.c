@@ -65,6 +65,8 @@ static qboolean PSP_DbgConActive( void )
 	return dbg.enabled && dbg.sock >= 0 && dbg.have_pc;
 }
 
+static CVAR_DEFINE_AUTO( dbgcon_time, "0", 0, "start each line of the Wi-Fi debug console with the time in ms (debugging)" );
+
 /*
 ==================
 PSP_DbgConPrint
@@ -74,20 +76,27 @@ any thread; buffered until the next PSP_DbgConFrame
 */
 void PSP_DbgConPrint( const char *msg )
 {
-	int n, intr;
+	static qboolean midline;
+	char stamp[16];
+	int n, s = 0, intr;
 
 	if( !dbg.enabled )
 		return;
 
 	n = Q_strlen( msg );
+	if( dbgcon_time.value && !midline && n )
+		s = Q_snprintf( stamp, sizeof( stamp ), "%u ", (uint)( sceKernelGetSystemTimeWide() / 1000 ));
+	if( n )
+		midline = msg[n - 1] != '\n';
 
 	intr = sceKernelCpuSuspendIntr();
-	if( dbg.len + n <= DBGCON_BUF )
+	if( dbg.len + s + n <= DBGCON_BUF )
 	{
-		memcpy( dbg.buf + dbg.len, msg, n );
-		dbg.len += n;
+		memcpy( dbg.buf + dbg.len, stamp, s );
+		memcpy( dbg.buf + dbg.len + s, msg, n );
+		dbg.len += s + n;
 	}
-	else dbg.dropped += n;
+	else dbg.dropped += s + n;
 	sceKernelCpuResumeIntr( intr );
 }
 
@@ -470,6 +479,7 @@ static void PSP_Rm_f( void )
 void PSP_DbgConInit( void )
 {
 	dbg.enabled = Sys_CheckParm( "-dbgcon" );
+	Cvar_RegisterVariable( &dbgcon_time );
 	Cmd_AddCommand( "psp_rm", PSP_Rm_f, "delete a file in the game directory (debugging)" );
 	Cmd_AddCommand( "psp_restart", PSP_DbgConRestart_f, "restart the game (debugging)" );
 	Cmd_AddCommand( "psp_update", PSP_DbgConUpdate_f, "receive a new EBOOT.PBP (or the given file) from scripts/psp/dbgcon.py and restart with it (debugging)" );
