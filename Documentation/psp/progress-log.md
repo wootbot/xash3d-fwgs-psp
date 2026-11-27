@@ -1252,3 +1252,9 @@ on the server with bots), `cmd follownext 0`, `cmd specmode 4` (first person). S
   Opus (voice codec, encoder too: the PSP has a microphone), Ogg Vorbis, HTTP (fastdl), mpg123, MultiEmulator.
   On the PSP: boots, `map c1a0`, save and load, connect to HLDS (`blastcorpse1`, ~22 s as before), the
   MP5 fight at ~108 fps.
+- 2026-11-26: GE display list use measured with the new `gu_liststats` (peak, world/after-world split, frames
+  per 64 KB, left-out world surfaces and studio models since the last call). `dis_hl` replay (8 min, 9 enemy
+  models never loaded for lack of heap): peak 322 KB of a 512 KB half, world part up to 264 KB, after the
+  world up to 258 KB, 99% of frames under 192 KB, nothing left out. A single list without overlap
+  (`r_ge_async 0`) would free 512 KB but costs ~6% in the `blastcorpse1` fight (115.4 -> 108.4 fps over 6
+  alternations each); halves of 448 KB would cut the world at 256 KB. The user kept 2 x 512 KB.

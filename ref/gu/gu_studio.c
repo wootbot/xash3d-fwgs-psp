@@ -11220,6 +11220,7 @@ void R_DrawStudioModel( cl_entity_t *e )
 	if( extGuListUsed() > guRender.context_list_size - 128 * 1024 )
 	{
 		static double last;
+		guRender.list_stats.studio_skip++;
 		if( gp_cl->time > last + 1.0 || gp_cl->time < last )
 		{
 			last = gp_cl->time;

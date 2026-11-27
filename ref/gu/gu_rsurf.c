@@ -968,6 +968,8 @@ static qboolean GU_WorldListFull( void )
 	if( extGuListUsed() <= guRender.context_list_size - 192 * 1024 )
 		return false;
 
+	guRender.list_stats.world_full++;
+
 	if( guRender.vert_frame - last > 300 || !last )
 	{
 		last = guRender.vert_frame;

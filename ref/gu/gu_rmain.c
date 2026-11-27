@@ -1180,6 +1180,7 @@ void R_RenderScene( void )
 	if( r_drawworld.value )
 #endif
 	R_DrawWorld();
+	guRender.list_stats.world_end = extGuListUsed();
 	R_CheckFog();
 
 	gEngfuncs.CL_ExtraUpdate ();	// don't let sound get messed up if going slow
@@ -1291,6 +1292,34 @@ void R_RenderFrame( const ref_viewpass_t *rvp )
 
 /*
 ===============
+GU_ListStats_f
+
+display list use since the last call: the peak, frames per 64 KB of list, what was left out
+===============
+*/
+void GU_ListStats_f( void )
+{
+	char hist[256] = "";
+
+	for( int i = 0; i < 16; i++ )
+	{
+		if( guRender.list_stats.hist[i] )
+		{
+			char s[32];
+			Q_snprintf( s, sizeof( s ), " <%d:%u", ( i + 1 ) * 64, guRender.list_stats.hist[i] );
+			Q_strncat( hist, s, sizeof( hist ));
+		}
+	}
+
+	gEngfuncs.Con_Printf( "GELIST: peak %u KB of %u (world up to %u, after it %u), %u frames (%u whole), world full %u, studio skipped %u | KB:frames%s\n",
+		(uint)guRender.list_stats.peak >> 10, PSP_GU_LIST_SIZE >> 10, (uint)guRender.list_stats.world_peak >> 10,
+		(uint)guRender.list_stats.rest_peak >> 10, guRender.list_stats.frames, guRender.list_stats.whole,
+		guRender.list_stats.world_full, guRender.list_stats.studio_skip, hist );
+	memset( &guRender.list_stats, 0, sizeof( guRender.list_stats ));
+}
+
+/*
+===============
 R_EndFrame
 ===============
 */
@@ -1305,6 +1334,16 @@ void R_EndFrame( void )
 	// finish rendering: the GE draws it while the next frame's game code runs, and shows
 	// it when it's done (GU_Present). With vsync R_NextFrame does
 	guRender.list_used = extGuListUsed();
+	guRender.list_stats.peak = Q_max( guRender.list_stats.peak, guRender.list_used );
+	guRender.list_stats.frames++;
+	guRender.list_stats.whole += guRender.list_whole;
+	guRender.list_stats.hist[Q_min( guRender.list_used >> 16, 15 )]++;
+	if( guRender.list_stats.world_end )
+	{
+		guRender.list_stats.world_peak = Q_max( guRender.list_stats.world_peak, guRender.list_stats.world_end );
+		guRender.list_stats.rest_peak = Q_max( guRender.list_stats.rest_peak, guRender.list_used - guRender.list_stats.world_end );
+		guRender.list_stats.world_end = 0;
+	}
 	if( guRender.list_used > guRender.context_list_size )
 		gEngfuncs.Con_Printf( S_ERROR "GE list overflow: %u of %u KB\n", (uint)guRender.list_used >> 10, (uint)guRender.context_list_size >> 10 );
 	guRender.present[guRender.vert_frame & 1] = guRender.draw_buffer;

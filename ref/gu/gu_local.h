@@ -785,7 +785,23 @@ typedef struct
 	size_t		vert_vram_used;
 	uint		vert_frame;	// bumped with every list: what the GE reads belongs to vert_frame & 1
 	qboolean		frame_pending;	// the last list is finished and the next one isn't open yet
+
+	// display list use since the last gu_liststats
+	struct
+	{
+		size_t	peak;
+		size_t	world_end;	// list used when the world was done, this frame
+		size_t	world_peak;	// the most of it that was used when the world was done
+		size_t	rest_peak;	// the most used after the world
+		uint	frames;
+		uint	whole;	// frames that had all of the memory
+		uint	hist[16];	// frames by KB used, 64 KB steps
+		uint	world_full;	// world surfaces left out
+		uint	studio_skip;	// studio models left out
+	} list_stats;
 } gurender_t;
+
+void GU_ListStats_f( void );
 
 extern glconfig_t	glConfig;
 extern glstate_t	glState;

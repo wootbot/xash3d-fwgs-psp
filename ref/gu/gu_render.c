@@ -387,6 +387,7 @@ static void GL_InitCommands( void )
 
 	gEngfuncs.Cmd_AddCommand( "r_info", R_RenderInfo_f, "display renderer info" );
 	gEngfuncs.Cmd_AddCommand( "timerefresh", SCR_TimeRefresh_f, "turn quickly and print rendering statistcs" );
+	gEngfuncs.Cmd_AddCommand( "gu_liststats", GU_ListStats_f, "display list use since the last call" );
 }
 
 /*
