@@ -1219,9 +1219,12 @@ static void R_NextFrame( void );
 R_BeginFrame
 ===============
 */
+qboolean gu_inframe; // between R_BeginFrame and R_EndFrame: R_PSPTrimPolygons waits
+
 void R_BeginFrame( qboolean clearScene )
 {
 #if XASH_PSP
+	gu_inframe = true;
 	GL_MeFinishAll(); // the map's textures (GL_MeCompress)
 #endif
 	R_NextFrame();
@@ -1349,6 +1352,7 @@ void R_EndFrame( void )
 	guRender.present[guRender.vert_frame & 1] = guRender.draw_buffer;
 	sceGuFinishId( gl_vsync->value ? 2 : guRender.vert_frame & 1 );
 	guRender.frame_pending = true;
+	gu_inframe = false;
 }
 
 static void R_SyncList( int id )

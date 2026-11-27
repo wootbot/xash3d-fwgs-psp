@@ -2,3 +2,4 @@ GetRefAPI
 GU_MemStats
 GL_PSPEvictTexture
 GL_PSPRestoreTexture
+R_PSPTrimPolygons

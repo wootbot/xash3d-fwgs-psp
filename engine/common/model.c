@@ -22,6 +22,7 @@ GNU General Public License for more details.
 #include "world.h"
 #include "enginefeatures.h"
 #include "client.h"
+#include "library.h"
 #if XASH_PSP
 #include "sound.h"
 #endif
@@ -865,9 +866,19 @@ static qboolean Mod_HasBlocks( size_t block, size_t other )
 }
 
 // frees models until there is enough memory, and blocks of those sizes in one piece
+// the renderer's world polygons out of the view (ref/gu R_PSPTrimPolygons): bytes freed
+static size_t Mod_TrimPolygons( void )
+{
+	static size_t (*trim)( void );
+
+	if( !trim && ref.hInstance )
+		trim = (void *)COM_GetProcAddress( ref.hInstance, "R_PSPTrimPolygons" );
+	return trim ? trim( ) : 0;
+}
+
 static qboolean Mod_MakeRoom( size_t size, size_t block, size_t other )
 {
-	qboolean anims = true;
+	qboolean anims = true, polys = true;
 
 	while( PSP_HeapFree() < size || !Mod_HasBlocks( block, other ))
 	{
@@ -878,8 +889,14 @@ static qboolean Mod_MakeRoom( size_t size, size_t block, size_t other )
 				continue;
 		}
 
-		if( !Mod_ChillOldest( ) && !S_FreeIdleSound( ))
+		if( Mod_ChillOldest( ) || S_FreeIdleSound( ))
+			continue;
+
+		// the last thing: the chunks given back went to models and sounds in pieces, the
+		// next view's polygons found no 128 KB block (dis_hl's blue key, with it first)
+		if( !polys || !Mod_TrimPolygons( ))
 			return false;
+		polys = false;
 	}
 
 	return true;

@@ -354,7 +354,7 @@ void GL_SubdivideSurface( model_t *loadmodel, msurface_t *fa )
 
 POLYGONS ON DEMAND
 
-A polygon takes 40 bytes a vertex: 6 MB in a map of 30000 surfaces, but a place
+A polygon takes 20 bytes a vertex: 4 MB in a map of 30000 surfaces, but a place
 in it only sees 1000 - 5000 of them. The world's polygons of such a map are built
 when they get into the PVS (R_PolysForPVS), in chunks that are all dropped when
 there are too many of them.
@@ -6304,3 +6304,43 @@ void R_SurfMemInfo( void )
 		gEngfuncs.Con_Printf( "world: %d surfaces, %d nodes, %d leafs, %d texinfo, %d marksurfaces, %d vertexes, %d edges, %d surfedges\n",
 			world->numsurfaces, world->numnodes, world->numleafs, world->numtexinfo, world->nummarksurfaces, world->numvertexes, world->numedges, world->numsurfedges );
 }
+
+#if XASH_PSP
+/*
+=================
+R_PSPTrimPolygons
+
+engine/common/model.c's Mod_MakeRoom: the world's polygons are a cache, the ones
+out of the view give their chunks back (all of them are dropped, the PVS's are
+built again now; nothing is read). Bytes freed, 0 when it can't: in a frame, while
+the polygons are being built, nothing over LP_KEEP, or done for this PVS already
+=================
+*/
+size_t R_PSPTrimPolygons( void )
+{
+	static qboolean active;
+	static int trimmed_vis = -1;
+
+	if( active || gu_inframe || !lp.world || lp.world != WORLDMODEL || !RI.viewleaf
+		|| lp.numchunks <= LP_KEEP || trimmed_vis == tr.visframecount )
+		return 0;
+
+	active = true;
+	trimmed_vis = tr.visframecount;
+
+	const int before = lp.numchunks;
+	const double start = gEngfuncs.pfnTime();
+
+	R_PolysDrop(); // waits for the GE and the ME
+	r_meworld.early.world = NULL; // its walk has the old vertices
+
+	R_PolysForPVS();
+
+	const int after = lp.numchunks;
+	gEngfuncs.Con_Reportf( "%s: %d -> %d chunks of %d KB, the view's built again in %.1f ms\n", __func__,
+		before, after, LP_CHUNK >> 10, ( gEngfuncs.pfnTime() - start ) * 1000.0 );
+
+	active = false;
+	return before > after ? (size_t)( before - after ) * LP_CHUNK : 0;
+}
+#endif

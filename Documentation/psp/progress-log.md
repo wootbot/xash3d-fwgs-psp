@@ -1333,3 +1333,10 @@ on the server with bots), `cmd follownext 0`, `cmd specmode 4` (first person). S
   KB, 19.74 MB free after the map instead of 19.10; replay without missing geometry, no waits, 68.5 fps.
   Studio GE meshes with 16-bit positions were dropped: the scale would go into the bone matrices and
   scale the 8-bit normals (the lighting) too.
+- 2026-11-27: world polygon chunks out of the view can be given back (`R_PSPTrimPolygons`, 31 -> 12 chunks,
+  the view's built again in ~32 ms), as the last thing `Mod_MakeRoom` does: first, the 2.4 MB went to models
+  and sounds in pieces and the blue key's view found no 128 KB block (2 "no memory for world polygons").
+  Last, it didn't trigger on dis_hl: no waits, no missing geometry, 7.7 MB free at the end. Kept as they are
+  on the user's decision: interpolation history 16 (8 would save ~400 KB), the packet entity ring 16 frames
+  (8 would save 0.7 MB, less margin for Wi-Fi stalls). Static entities are never allocated with the GoldSrc
+  protocol (it ignores svc_spawnstatic).
