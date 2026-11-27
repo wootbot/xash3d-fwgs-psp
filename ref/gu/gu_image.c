@@ -204,7 +204,14 @@ void GL_Bind( int tmu, unsigned int texnum )
 	// (or a stale pointer) and can hang the whole console
 	if( !texture->dstTexture || (( texture->format == GU_PSM_T8 || texture->format == GU_PSM_T4 ) && !texture->dstPalette ))
 	{
-		gEngfuncs.Con_Printf( S_ERROR "GL_Bind: texture %d \"%s\" has no data\n", texnum, texture->name );
+		// once per slot and caller, with the caller's address for psp-addr2line
+		static unsigned int reported[MAX_TEXTURES];
+		const unsigned int from = (unsigned int)(uintptr_t)__builtin_return_address( 0 );
+		if( reported[texnum] != from )
+		{
+			reported[texnum] = from;
+			gEngfuncs.Con_Printf( S_ERROR "GL_Bind: texture %d \"%s\" has no data, bound from 0x%08x\n", texnum, texture->name, from );
+		}
 		texnum = tr.defaultTexture;
 		if( glState.currentTexture == texnum )
 			return;

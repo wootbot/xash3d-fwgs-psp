@@ -6400,6 +6400,26 @@ static float R_StudioLodError( const lodbox_t *b, int bone, int other, matrix3x4
 	return sum / ( num * 4 );
 }
 
+// one of the model's own sequences, with values: not one in the default pose
+static qboolean R_StudioLodSequence( const studiohdr_t *hdr, const mstudioseqdesc_t *pseqdesc )
+{
+	const mstudioanim_t *panim = (const mstudioanim_t *)((const byte *)hdr + pseqdesc->animindex );
+
+	if( pseqdesc->seqgroup != 0 || pseqdesc->numframes <= 0 )
+		return false;
+
+	for( int i = 0; i < hdr->numbones; i++ )
+	{
+		for( int j = 0; j < 6; j++ )
+		{
+			if( panim[i].offset[j] )
+				return true;
+		}
+	}
+
+	return false;
+}
+
 static const lodbones_t *R_StudioLodBones( const studiohdr_t *hdr )
 {
 	static int next;
@@ -6442,13 +6462,14 @@ static const lodbones_t *R_StudioLodBones( const studiohdr_t *hdr )
 	if( !samples || !box || !error )
 		goto out;
 
-	// frames from all over the sequences in this file
+	// frames from all over the sequences in this file that are loaded (the engine
+	// loads them as they are played, the others are in the default pose)
 	for( int i = 0; i < hdr->numseq; i++ )
-		own += pseqdesc[i].seqgroup == 0 && pseqdesc[i].numframes > 0;
+		own += R_StudioLodSequence( hdr, &pseqdesc[i] );
 
 	for( int i = 0; i < hdr->numseq; i++ )
 	{
-		if( pseqdesc[i].seqgroup != 0 || pseqdesc[i].numframes <= 0 )
+		if( !R_StudioLodSequence( hdr, &pseqdesc[i] ))
 			continue;
 
 		// as many of each, so that they are LOD_SAMPLES
@@ -11845,6 +11866,25 @@ void Mod_StudioUnloadTextures( void *data )
 	{
 		if( ptexture[i].index == tr.defaultTexture )
 			continue;
+
+		// the slot must still hold this model's texture ("#<model>/<texture>.mdl"):
+		// a slot freed before and reused by a sprite, a lightmap or another model
+		// would lose that texture, the GE then reads freed memory
+		if( ptexture[i].index > 0 && ptexture[i].index < MAX_TEXTURES )
+		{
+			const char *texname = R_GetTexture( ptexture[i].index )->name;
+			char base[64], want[80];
+			size_t len = Q_strlen( texname ), wlen;
+
+			COM_FileBase( ptexture[i].name, base, sizeof( base ));
+			Q_snprintf( want, sizeof( want ), "/%s.mdl", base );
+			wlen = Q_strlen( want );
+			if( texname[0] != '#' || len < wlen || Q_stricmp( texname + len - wlen, want ))
+			{
+				gEngfuncs.Con_Printf( S_ERROR "%s: %s texture %d (%s) is \"%s\" now, kept\n", __func__, phdr->name, ptexture[i].index, ptexture[i].name, texname );
+				continue;
+			}
+		}
 		R_StudioFreeAtlas( ptexture[i].index );
 		GL_FreeTexture( ptexture[i].index );
 	}

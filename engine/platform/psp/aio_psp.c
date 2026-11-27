@@ -15,8 +15,9 @@ GNU General Public License for more details.
 
 /*
 Opening a file on the memory stick takes ~30 ms, reading it a few more. One
-file at a time in each slot (PSP_AIO_SOUNDS, PSP_AIO_MODELS): PSP_AioOpen, then
-PSP_AioRead once its size is known, or PSP_AioReset. A slot has a thread of its
+file at a time in each slot (PSP_AIO_SOUNDS, PSP_AIO_MODELS, PSP_AIO_ANIMS): PSP_AioOpen,
+then PSP_AioRead (or a part of it: PSP_AioReadEnds, PSP_AioReadRange) once its size is
+known, or PSP_AioReset. A slot has a thread of its
 own, it only waits in the kernel and uses no engine or libc functions.
 */
 
@@ -34,9 +35,10 @@ typedef struct
 	int		size;
 	byte		*buffer;
 	int		head, tail;	// PSP_AioReadEnds: bytes from the start and the end, 0 for all
+	int		range_ofs, range_size;	// PSP_AioReadRange: range_size bytes from range_ofs on, 0 for all
 } psp_aio_t;
 
-static psp_aio_t aio_slots[PSP_AIO_SLOTS] = { { -1, -1 }, { -1, -1 } };
+static psp_aio_t aio_slots[PSP_AIO_SLOTS] = { { -1, -1 }, { -1, -1 }, { -1, -1 } };
 
 static int PSP_AioThread( SceSize args, void *argp )
 {
@@ -58,6 +60,15 @@ static int PSP_AioThread( SceSize args, void *argp )
 			aio.size = sceIoLseek32( aio.fd, 0, PSP_SEEK_END );
 			sceIoLseek32( aio.fd, 0, PSP_SEEK_SET );
 			aio.state = PSP_AIO_OPEN;
+		}
+		else if( aio.state == PSP_AIO_READING && aio.range_size )
+		{
+			qboolean ok = sceIoLseek32( aio.fd, aio.range_ofs, PSP_SEEK_SET ) == aio.range_ofs
+				&& sceIoRead( aio.fd, aio.buffer, aio.range_size ) == aio.range_size;
+
+			sceIoClose( aio.fd );
+			aio.fd = -1;
+			aio.state = ok ? PSP_AIO_DONE : PSP_AIO_FAILED;
 		}
 		else if( aio.state == PSP_AIO_READING && aio.head )
 		{
@@ -158,6 +169,7 @@ void PSP_AioRead( int slot, void *buffer )
 
 	aio.buffer = buffer;
 	aio.head = aio.tail = 0;
+	aio.range_size = 0;
 	aio.state = PSP_AIO_READING;
 	sceKernelSignalSema( aio.sema, 1 );
 }
@@ -172,6 +184,21 @@ void PSP_AioReadEnds( int slot, void *buffer, int head, int tail )
 	aio.buffer = buffer;
 	aio.head = head;
 	aio.tail = tail;
+	aio.range_size = 0;
+	aio.state = PSP_AIO_READING;
+	sceKernelSignalSema( aio.sema, 1 );
+}
+
+// PSP_AIO_OPEN: size bytes from offset on into buffer, all inside the file
+void PSP_AioReadRange( int slot, void *buffer, int offset, int size )
+{
+	if( aio.state != PSP_AIO_OPEN || offset < 0 || size <= 0 || offset > aio.size || size > aio.size - offset )
+		return;
+
+	aio.buffer = buffer;
+	aio.head = aio.tail = 0;
+	aio.range_ofs = offset;
+	aio.range_size = size;
 	aio.state = PSP_AIO_READING;
 	sceKernelSignalSema( aio.sema, 1 );
 }

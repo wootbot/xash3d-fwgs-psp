@@ -107,6 +107,9 @@ static void V_SetupViewModel( void )
 #endif
 	view->curstate.modelindex = cl.local.viewmodel;
 	view->curstate.sequence = cl.local.weaponsequence;
+#if XASH_PSP
+	Mod_UseSequence( view->model, view->curstate.sequence );
+#endif
 	view->curstate.rendermode = kRenderNormal;
 
 	// alias models has another animation methods

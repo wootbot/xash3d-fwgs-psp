@@ -1258,3 +1258,18 @@ on the server with bots), `cmd follownext 0`, `cmd specmode 4` (first person). S
   world up to 258 KB, 99% of frames under 192 KB, nothing left out. A single list without overlap
   (`r_ge_async 0`) would free 512 KB but costs ~6% in the `blastcorpse1` fight (115.4 -> 108.4 fps over 6
   alternations each); halves of 448 KB would cut the world at 256 KB. The user kept 2 x 512 KB.
+- 2026-11-27: studio animations on demand (`engine/platform/psp/modanim_psp.c`). A model's block is made
+  without its animation region (one region in every model checked, between hitboxes and sequences); each
+  sequence's part is read in the background (third AIO slot, `PSP_AioReadRange`) when an entity plays it
+  (`Mod_UseSequence` in `CL_AddVisibleEntity`, viewmodel, weapon model) and freed after 10 s unplayed or for
+  room. Not-loaded sequences point at zeros (default pose), so the client library needs no change.
+  Viewmodels stay whole (their draw would start in the default pose). PC harness on the server's 19,679
+  models: 18,633 split, structures and every frame's values identical; an odd value offset (broken model)
+  is rejected instead of read. rmk_doc's block 508 -> 115 KB, k_zombie 356 -> 73 KB. `dis_hl` replay: 4
+  models still waiting at the end (pickups, a lamp, one trooper) instead of 9 (rmk_doc, rmk_barney,
+  rmk_medic, osprey/mask troopers, k_zombie, jackal...), largest free block 0.6-1.8 MB instead of
+  0.26-0.58, 478 sequence loads, at most 283 KB of animations in memory, 7.3 MB stay on the stick.
+  `psp_anims` lists what is loaded. Models with a `T.mdl` (most of HL's own) aren't split yet.
+- 2026-11-27: cold models are drawn as a flat-coloured box of their bounds (`CL_DrawPlaceholders`) instead
+  of nothing. A screenshot during the replay ran the heap out (382 KB buffer, Host_Error): don't take
+  screenshots on `dis_hl`. The boxes weren't seen on screen yet.

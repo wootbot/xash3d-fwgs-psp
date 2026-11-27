@@ -230,6 +230,9 @@ void Mod_Init( void )
 
 	Cmd_AddCommand( "mapstats", Mod_PrintWorldStats_f, "show stats for currently loaded map" );
 	Cmd_AddCommand( "modellist", Mod_Modellist_f, "display loaded models list" );
+#if XASH_PSP
+	Cmd_AddCommand( "psp_anims", Mod_AnimsInfo_f, "studio model animations that are loaded" );
+#endif
 
 	Mod_ResetStudioAPI ();
 	Mod_InitStudioHull ();
@@ -777,6 +780,7 @@ static void Mod_Chill( model_t *mod )
 	PSP_MeWait();
 	const size_t before = PSP_HeapFree();
 	ref.dllFuncs.Mod_ProcessRenderData( mod, false, NULL, 0 );
+	Mod_AnimsForget( mod );
 	Mem_FreePool( &mod->mempool );
 	const size_t after = PSP_HeapFree();
 	const size_t freed = after > before ? after - before : 0;
@@ -834,8 +838,17 @@ static qboolean Mod_HasBlocks( size_t block, size_t other )
 // frees models until there is enough memory, and blocks of those sizes in one piece
 static qboolean Mod_MakeRoom( size_t size, size_t block, size_t other )
 {
+	qboolean anims = true;
+
 	while( PSP_HeapFree() < size || !Mod_HasBlocks( block, other ))
 	{
+		if( anims )
+		{
+			anims = false;
+			if( Mod_FreeIdleAnims( 1.0f ))
+				continue;
+		}
+
 		if( !Mod_ChillOldest( ) && !S_FreeIdleSound( ))
 			return false;
 	}
@@ -892,12 +905,14 @@ static void Mod_WarmFrom( model_t *mod, byte *buf, fs_offset_t length, byte *all
 	if( length < (fs_offset_t)sizeof( *hdr ) || hdr->ident != IDSTUDIOHEADER || hdr->version != STUDIO_VERSION )
 		return;
 
-	// what stays of the file in one piece
-	const size_t data = hdr->texturedataindex > 0 && hdr->texturedataindex < length ? hdr->texturedataindex : length;
+	// what stays of the file in one piece, without the animations (Mod_StudioSplitAnims)
+	const size_t whole = hdr->texturedataindex > 0 && hdr->texturedataindex < length ? hdr->texturedataindex : length;
+	const size_t anims = hdr->numtextures > 0 ? Mod_StudioAnimBytes( hdr, whole ) : 0;
+	const size_t data = whole - anims;
 
 	// the estimate is often twice what it takes (rmk_doc: over 1.2 MB, took ~0.6): once it
 	// was loaded, what it took then
-	const size_t cost = mod->numvertexes > 0 ? (size_t)mod->numvertexes * 1024 : Mod_StudioCost( hdr, length );
+	const size_t cost = mod->numvertexes > 0 ? (size_t)mod->numvertexes * 1024 : Mod_StudioCost( hdr, length ) - anims;
 	const size_t block = data + 4096;
 
 	// a block for the texture conversions too: when one fails here it's a Host_Error
@@ -929,6 +944,7 @@ static void Mod_WarmFrom( model_t *mod, byte *buf, fs_offset_t length, byte *all
 	const size_t before = PSP_HeapFree();
 
 	Con_Reportf( "loading %s, %s free%s\n", mod->name, Q_memprint( before ), poolflags ? ", its data in P5 RAM" : "" );
+	Mod_AnimsForget( mod );
 	Mem_FreePool( &mod->mempool );
 	mod->textures = NULL;
 	mod->numtextures = 0;
@@ -953,6 +969,7 @@ static void Mod_WarmFrom( model_t *mod, byte *buf, fs_offset_t length, byte *all
 	if( loaded )
 		loaded = ref.dllFuncs.Mod_ProcessRenderData( mod, true, buf, length );
 	else mod->cache.data = NULL;
+	Mod_StudioAnimsDetach( mod );
 
 	Mod_RestoreImagePool();
 
@@ -1042,6 +1059,8 @@ static void Mod_ColdForget( model_t *mod )
 {
 	if( mod && mod == mod_aio.mod )
 		Mod_AioCancel();
+	if( mod && mod->type == mod_studio )
+		Mod_AnimsForget( mod );
 }
 
 /*
@@ -1055,6 +1074,8 @@ background, the main thread only loads it (Mod_WarmFrom)
 void Mod_LoadCold( void )
 {
 	model_t *mod = mod_aio.mod;
+
+	Mod_LoadAnims();
 
 	if( !mod )
 	{
@@ -1319,6 +1340,8 @@ static model_t *Mod_LoadModel( model_t *mod, qboolean crash )
 
 #if XASH_PSP
 	mod_loading = NULL;
+	if( mod->type == mod_studio )
+		Mod_StudioAnimsDetach( mod );
 #endif
 
 	if( mod->type == mod_alias )

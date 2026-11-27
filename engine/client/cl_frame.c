@@ -974,6 +974,104 @@ INTERPOLATE BETWEEN FRAMES TO GET RENDERING PARMS
 
 ==========================================================================
 */
+#if XASH_PSP
+/*
+==========================================================================
+
+PLACEHOLDERS: a box for an entity whose model isn't loaded yet
+
+==========================================================================
+*/
+#define MAX_PLACEHOLDERS	64
+
+static struct
+{
+	vec3_t	origin;
+	float	yaw;
+	const model_t	*model;
+} cl_placeholders[MAX_PLACEHOLDERS];
+static int cl_numplaceholders;
+static uint cl_placeholderframe;
+
+static void CL_AddPlaceholder( const cl_entity_t *ent )
+{
+	if( cl_placeholderframe != host.framecount )
+	{
+		cl_placeholderframe = host.framecount;
+		cl_numplaceholders = 0;
+	}
+
+	if( cl_numplaceholders == MAX_PLACEHOLDERS || FBitSet( ent->curstate.effects, EF_NODRAW ))
+		return;
+
+	// meant to be unseen
+	if(( ent->curstate.rendermode != kRenderNormal && ent->curstate.renderamt == 0 ) || Q_stristr( ent->model->name, "invisible" ))
+		return;
+
+	if( VectorIsNull( ent->model->mins ) && VectorIsNull( ent->model->maxs ))
+		return;
+
+	VectorCopy( ent->origin, cl_placeholders[cl_numplaceholders].origin );
+	cl_placeholders[cl_numplaceholders].yaw = ent->angles[YAW];
+	cl_placeholders[cl_numplaceholders].model = ent->model;
+	cl_numplaceholders++;
+}
+
+/*
+=============
+CL_DrawPlaceholders
+
+with the client's opaque triangles: a solid box of the model's bounds, a colour
+of its own, the sides darker than the top
+=============
+*/
+void CL_DrawPlaceholders( void )
+{
+	// the corners of each face, as bits: x, y, z of maxs (set) or mins
+	static const byte faces[6][4] = { { 4, 5, 7, 6 }, { 0, 2, 3, 1 }, { 0, 1, 5, 4 }, { 2, 6, 7, 3 }, { 0, 4, 6, 2 }, { 1, 3, 7, 5 } };
+	static const float shade[6] = { 1.0f, 0.45f, 0.7f, 0.6f, 0.8f, 0.65f };
+
+	if( cl_placeholderframe != host.framecount || !cl_numplaceholders )
+		return;
+
+	ref.dllFuncs.TriRenderMode( kRenderNormal );
+	ref.dllFuncs.CullFace( TRI_NONE );
+	ref.dllFuncs.GL_Bind( XASH_TEXTURE0, R_GetBuiltinTexture( REF_WHITE_TEXTURE ));
+
+	for( int i = 0; i < cl_numplaceholders; i++ )
+	{
+		const model_t *mod = cl_placeholders[i].model;
+		const uint hash = COM_HashKey( mod->name, 0x10000 ) * 2654435761u;
+		const byte rgb[3] = { 96 + ( hash >> 8 & 127 ), 96 + ( hash >> 16 & 127 ), 96 + ( hash >> 24 & 127 ) };
+		float s, c;
+		vec3_t corner[8];
+
+		SinCos( DEG2RAD( cl_placeholders[i].yaw ), &s, &c );
+		for( int k = 0; k < 8; k++ )
+		{
+			const float x = ( k & 4 ) ? mod->maxs[0] : mod->mins[0];
+			const float y = ( k & 2 ) ? mod->maxs[1] : mod->mins[1];
+			const float z = ( k & 1 ) ? mod->maxs[2] : mod->mins[2];
+
+			corner[k][0] = cl_placeholders[i].origin[0] + x * c - y * s;
+			corner[k][1] = cl_placeholders[i].origin[1] + x * s + y * c;
+			corner[k][2] = cl_placeholders[i].origin[2] + z;
+		}
+
+		ref.dllFuncs.Begin( TRI_QUADS );
+		for( int f = 0; f < 6; f++ )
+		{
+			ref.dllFuncs.Color4ub( rgb[0] * shade[f], rgb[1] * shade[f], rgb[2] * shade[f], 255 );
+			for( int v = 0; v < 4; v++ )
+				ref.dllFuncs.Vertex3fv( corner[faces[f][v]] );
+		}
+		ref.dllFuncs.End();
+	}
+
+	ref.dllFuncs.CullFace( TRI_FRONT );
+}
+#endif
+
 /*
 =============
 CL_AddVisibleEntity
@@ -1004,7 +1102,22 @@ qboolean CL_AddVisibleEntity( cl_entity_t *ent, int entityType )
 
 #if XASH_PSP
 	if( !Mod_Use( ent->model ))
+	{
+		if( draw_player )
+			CL_AddPlaceholder( ent );
 		return false;
+	}
+
+	// their animations are loaded as they are played
+	Mod_UseSequence( ent->model, ent->curstate.sequence );
+	Mod_UseSequence( ent->model, ent->latched.prevsequence );
+	if( ent->player )
+	{
+		Mod_UseSequence( ent->model, ent->curstate.gaitsequence );
+		// the client library works out the legs' own (StudioProcessGait)
+		if( ent->index > 0 && ent->index <= cl.maxclients )
+			Mod_UseSequence( ent->model, cl.players[ent->index - 1].gaitsequence );
+	}
 #endif
 
 	// check for adding this entity

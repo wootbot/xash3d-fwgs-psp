@@ -294,6 +294,10 @@ static entity_state_t *R_StudioGetPlayerState( int index )
 		copies[copy].weaponmodel = 0;
 		return &copies[copy];
 	}
+
+	// played with the player's sequences
+	if( state->weaponmodel )
+		Mod_UseSequence( CL_ModelHandle( state->weaponmodel ), state->sequence );
 #endif
 
 	return &cl.frames[cl.parsecountmod].playerstate[index];
@@ -306,6 +310,9 @@ static const bpc_desc_t *pfnImage_GetPFDesc( int idx )
 
 static void pfnDrawNormalTriangles( void )
 {
+#if XASH_PSP
+	CL_DrawPlaceholders();
+#endif
 	clgame.dllFuncs.pfnDrawNormalTriangles();
 }
 

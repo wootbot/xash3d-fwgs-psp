@@ -289,6 +289,18 @@ int Mod_HitgroupForStudioHull( int index );
 void Mod_ClearStudioCache( void );
 #if XASH_PSP
 void Mod_StudioHullBounds( void *buffer, vec3_t mins, vec3_t maxs );
+
+//
+// platform/psp/modanim_psp.c: animations on demand
+//
+size_t Mod_StudioAnimBytes( const studiohdr_t *hdr, size_t length );
+void *Mod_StudioSplitAnims( model_t *mod, const byte *file, size_t length );
+void Mod_StudioAnimsDetach( model_t *mod );
+void Mod_UseSequence( model_t *mod, int seq );
+void Mod_LoadAnims( void );
+size_t Mod_FreeIdleAnims( float idle );
+void Mod_AnimsForget( model_t *mod );
+void Mod_AnimsInfo_f( void );
 #endif
 
 //

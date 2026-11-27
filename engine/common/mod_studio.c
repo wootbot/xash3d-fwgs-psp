@@ -1269,8 +1269,14 @@ void Mod_LoadStudioModel( model_t *mod, void *buffer, size_t buffersize, qboolea
 		mod->cache.data = phdr; // Mod_StudioUnloadTextures if it's abandoned
 		ref.dllFuncs.Mod_StudioLoadTextures( mod, phdr );
 
-		byte *data = Mem_Malloc( mod->mempool, phdr->texturedataindex );
-		memcpy( data, phdr, phdr->texturedataindex );
+		// the animations stay on the stick, they're loaded as they are played
+		byte *data = Mod_StudioSplitAnims( mod, (const byte *)phdr, phdr->texturedataindex );
+
+		if( !data )
+		{
+			data = Mem_Malloc( mod->mempool, phdr->texturedataindex );
+			memcpy( data, phdr, phdr->texturedataindex );
+		}
 		memcpy( ptexture, save, size );
 		Mem_Free( save );
 
