@@ -753,6 +753,10 @@ qboolean CL_ValidateDeltaPacket( uint oldpacket, frame_t *oldframe )
 	if(( cls.next_client_entities - oldframe->first_entity ) > ( cls.num_client_entities - NUM_PACKET_ENTITIES ))
 	{
 		Con_NPrintf( 2, "^3Warning:^1 delta frame is too old^7\n" );
+#if XASH_PSP
+		// the ring is smaller than the server's backup (CL_InitEdicts): how often it costs a full update
+		Con_Reportf( "%s: the base (%d packets back) was overwritten in the ring, full update\n", __func__, subtracted );
+#endif
 		return false;
 	}
 
