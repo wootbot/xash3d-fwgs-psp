@@ -1340,3 +1340,8 @@ on the server with bots), `cmd follownext 0`, `cmd specmode 4` (first person). S
   on the user's decision: interpolation history 16 (8 would save ~400 KB), the packet entity ring 16 frames
   (8 would save 0.7 MB, less margin for Wi-Fi stalls). Static entities are never allocated with the GoldSrc
   protocol (it ignores svc_spawnstatic).
+- 2026-11-27: the menu pictures' restore could Host_Error: after a disconnect from dis_hl the heap was in
+  pieces and a menu TGA (268-491 KB) failed in the imagelib. They're decoded in P5 RAM now (MEM_VOLATILE
+  pool for the imagelib), read back only when there's a block for the file (and for the image without P5
+  room), the rest tried again every half second: 48 of 48 back right after the disconnect. c1a0 checked
+  by the user after today's changes (lighting, brush models, effects).

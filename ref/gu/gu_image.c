@@ -24,6 +24,9 @@ GNU General Public License for more details.
 void *PSP_VolatileAlloc( size_t size );
 void PSP_VolatileFree( void *ptr );
 qboolean PSP_IsVolatile( const void *ptr );
+size_t PSP_HeapFree( void );
+qboolean PSP_HeapHasBlock( size_t size );
+qboolean PSP_VolatileHasRoom( size_t size, size_t reserve );
 
 static void *GL_TempAlloc( size_t size )
 {
@@ -3339,6 +3342,25 @@ qboolean GL_PSPRestoreTexture( int texnum, uint forceflags )
 		gl_evicted[texnum] = 0;
 		return true;
 	}
+
+	// the image is read and decoded at its own size: not now when there's no room for
+	// that (a disconnect from dis_hl: 491 KB for a menu TGA, Host_Error), later. The
+	// file is read into the heap, the caller (UI_PSPImages) has the imagelib decode it
+	// in P5 RAM: two heap blocks without room there (268 KB failed with one checked)
+	const size_t decoded = (size_t)tex->srcWidth * tex->srcHeight * 4 + 64 * 1024;
+	qboolean room;
+
+	if( PSP_VolatileHasRoom( decoded, 512 * 1024 ))
+		room = PSP_HeapHasBlock( decoded );
+	else
+	{
+		void *volatile file = PSP_HeapFree() >= decoded * 2 + 256 * 1024 ? malloc( decoded ) : NULL;
+
+		room = file && PSP_HeapHasBlock( decoded );
+		free( file );
+	}
+	if( !room )
+		return false;
 
 	gEngfuncs.Image_SetForceFlags( forceflags | IL_KEEP_8BIT | ( FBitSet( tex->flags, TF_NOFLIP_TGA ) ? IL_DONTFLIP_TGA : 0 ));
 	pic = gEngfuncs.FS_LoadImage( tex->name, NULL, 0 );

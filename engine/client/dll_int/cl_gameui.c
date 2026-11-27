@@ -508,6 +508,7 @@ static struct
 static int	ui_numimages;
 static qboolean	ui_evicted;
 static double	ui_needed;	// when the menu was last needed
+static double	ui_retry;	// restoring them again not before this
 
 // in ref/gu (its exports.txt): data given back, the slot kept
 static size_t (*pfnEvictTexture)( int texnum );
@@ -553,8 +554,18 @@ void UI_PSPImages( void )
 	if( needed )
 		ui_needed = host.realtime;
 
-	if( needed && ui_evicted )
+	if( needed && ui_evicted && host.realtime >= ui_retry )
 	{
+		static poolhandle_t pool;
+		static int lastleft = -1;
+		const poolhandle_t saved = host.imagepool;
+		int left = 0;
+
+		// decoded in P5 RAM: the heap may be in pieces after a big map (GL_PSPRestoreTexture)
+		if( !pool )
+			pool = Mem_AllocPoolExt( "Menu Images", MEM_VOLATILE );
+		host.imagepool = pool;
+
 		ui_evicted = false;
 		for( int i = 0; i < ui_numimages; i++ )
 		{
@@ -563,8 +574,19 @@ void UI_PSPImages( void )
 				continue;
 			if( pfnRestoreTexture( ui_images[i].tex, IL_LOAD_DECAL ))
 				count++;
+			else left++;
 		}
-		Con_Reportf( "menu images: %d read again\n", count );
+		host.imagepool = saved;
+
+		// no room for some now: again in a while
+		if( left )
+		{
+			ui_evicted = true;
+			ui_retry = host.realtime + 0.5;
+		}
+		if( left != lastleft ) // not every half second while it waits
+			Con_Reportf( "menu images: %d read again%s\n", count, left ? va( ", %d later", left ) : "" );
+		lastleft = left;
 	}
 	else if( !needed && !ui_evicted && host.realtime - ui_needed > 3.0 )
 	{
