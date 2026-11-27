@@ -1250,4 +1250,5 @@ on the server with bots), `cmd follownext 0`, `cmd specmode 4` (first person). S
   that KEEPs the import/export tables -232 KB; no bzip2 compressor (the client sends uncompressed, the
   decompressor for HLDS's BZ2 fragments stays) -36 KB; no touch/gyro menus in mainui -42 KB. Kept on purpose:
   Opus (voice codec, encoder too: the PSP has a microphone), Ogg Vorbis, HTTP (fastdl), mpg123, MultiEmulator.
-  Not yet tested on the PSP.
+  On the PSP: boots, `map c1a0`, save and load, connect to HLDS (`blastcorpse1`, ~22 s as before), the
+  MP5 fight at ~108 fps.
