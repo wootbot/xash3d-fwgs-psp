@@ -209,6 +209,28 @@ static qboolean HTTP_FileRedirect( httpfile_t *file, const char *location );
 #define HTTP_PSP_RCVBUF          ( 16 * 1024 )
 #endif
 
+#if XASH_PSP
+// a full memory stick fails every download, and the netchan download that
+// follows keeps whole files in RAM, so a big map ran the PSP out of memory:
+// stop with a message instead. Checked when the open or write fails, before
+// the incomplete file is removed
+#define HTTP_PSP_STICK_FULL ( 1024 * 1024 )
+
+static qboolean HTTP_StickFull( void )
+{
+	int64_t bytes = PSP_StickFreeBytes();
+
+	return bytes >= 0 && bytes < HTTP_PSP_STICK_FULL;
+}
+
+static void HTTP_StickFullError( void )
+{
+	Host_Error( "The memory stick is full (%d KB free), the server's files can't be downloaded. "
+		"Delete some files, e.g. old downloads in the game's VALVE_downloads folder.\n",
+		(int)( PSP_StickFreeBytes() >> 10 ));
+}
+#endif
+
 static void HTTP_CloseSocket( int s )
 {
 #if XASH_PSP
@@ -1032,9 +1054,16 @@ static int HTTP_FileSaveReceivedData( httpfile_t *file, int pos, int length )
 			ret = FS_Write( file->file, &file->buf[pos], len_to_write );
 			if( ret != len_to_write )
 			{
+#if XASH_PSP
+				qboolean full = HTTP_StickFull();
+#endif
 				// close it and go to next
 				Con_Printf( S_ERROR "write failed for %s!\n", file->path );
 				HTTP_FreeFile( file, true );
+#if XASH_PSP
+				if( full )
+					HTTP_StickFullError();
+#endif
 				return 0;
 			}
 		}
@@ -1224,8 +1253,15 @@ static int HTTP_FileProcessStream( httpfile_t *curfile )
 
 					if( !curfile->file )
 					{
+#if XASH_PSP
+						qboolean full = HTTP_StickFull();
+#endif
 						Con_Printf( S_ERROR "HTTP: cannot open %s!\n", name );
 						HTTP_FreeFile( curfile, true );
+#if XASH_PSP
+						if( full )
+							HTTP_StickFullError();
+#endif
 						return 0;
 					}
 				}

@@ -192,6 +192,7 @@ int PSP_UnloadModule( int modid, int *sce_code );
 void PSP_RegisterCommands( void );
 void PSP_DelayMicroseconds( int usec );
 void PSP_PrintMemInfo( void );
+int64_t PSP_StickFreeBytes( void );
 size_t PSP_HeapFree( void );
 size_t PSP_HeapSize( void );
 // the memory graph (psp_memgraph), memgraph_psp.c

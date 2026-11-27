@@ -602,6 +602,42 @@ qboolean PSP_PlayerModelFits( const char *name )
 	return p != NULL;
 }
 
+/*
+===========
+PSP_StickFreeBytes
+
+free space on the device the game runs from (ms0: or ef0:), -1 if unknown
+(host0: under PSPLink)
+===========
+*/
+int64_t PSP_StickFreeBytes( void )
+{
+	struct
+	{
+		uint max_clusters;
+		uint free_clusters;
+		uint max_sectors;
+		uint sector_size;
+		uint sectors_per_cluster;
+	} info, *pinfo = &info;
+	char cwd[256], dev[16];
+	const char *colon;
+
+	if( !getcwd( cwd, sizeof( cwd )) || !( colon = Q_strchr( cwd, ':' )) || colon - cwd + 2 > sizeof( dev ))
+		return -1;
+
+	if( Q_strnicmp( cwd, "ms", 2 ) && Q_strnicmp( cwd, "ef", 2 ))
+		return -1;
+
+	Q_strncpy( dev, cwd, colon - cwd + 2 ); // with the colon
+
+	// MScmGetFreeSpace: the argument is a pointer to the struct
+	if( sceIoDevctl( dev, 0x02425818, &pinfo, sizeof( pinfo ), NULL, 0 ) < 0 )
+		return -1;
+
+	return (int64_t)info.free_clusters * info.sectors_per_cluster * info.sector_size;
+}
+
 void PSP_PrintMemInfo( void )
 {
 	struct mallinfo mi = mallinfo();
@@ -618,6 +654,7 @@ void PSP_PrintMemInfo( void )
 	PSP_VolatileInfo( &vused, &vblocks, &vtotal );
 	Con_Printf( "P5 RAM: %u KB in use in %d blocks (of %u KB)\n", (uint)( vused >> 10 ), vblocks, (uint)( vtotal >> 10 ));
 	Con_Printf( "VRAM: %s\n", psp_vram_status );
+	Con_Printf( "memory stick: %d KB free\n", (int)( PSP_StickFreeBytes() >> 10 ));
 	Con_Printf( "battery: %d%%, %d mV, %s\n", scePowerGetBatteryLifePercent(), scePowerGetBatteryVolt(), scePowerIsPowerOnline() ? "plugged in" : "not plugged in" );
 }
 
