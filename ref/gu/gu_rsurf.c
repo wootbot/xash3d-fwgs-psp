@@ -129,6 +129,15 @@ void R_LightmapCoord( const vec3_t v, const msurface_t *surf, const float sample
 	Vector2Set( coords, s, t );
 }
 
+// the lightmap's coordinates can't be drawn from the texture's (GU_POLY_LMVERTS): its own
+// vectors (lightmap scale of the face, BSPX), or none that are good
+static qboolean R_SurfaceHasLmVerts( const msurface_t *surf )
+{
+	if( !surf->info || !surf->texinfo || FBitSet( surf->flags, SURF_DRAWTURB|SURF_DRAWTILED|SURF_DRAWSKY ))
+		return false;
+	return (const void *)surf->info->lmvecs != (const void *)surf->texinfo->vecs;
+}
+
 static void R_TextureCoord( const vec3_t v, const msurface_t *surf, vec2_t coords )
 {
 	const mtexinfo_t *info = surf->texinfo;
@@ -147,6 +156,12 @@ static void R_TextureCoord( const vec3_t v, const msurface_t *surf, vec2_t coord
 
 static void R_GetEdgePosition( const model_t *mod, const msurface_t *fa, int i, vec3_t vec )
 {
+	if( mod->corners ) // Mod_MakeCorners
+	{
+		VectorCopy( mod->vertexes[mod->corners[fa->firstedge + i]].position, vec );
+		return;
+	}
+
 	const int lindex = mod->surfedges[fa->firstedge + i];
 
 	if( FBitSet( mod->flags, MODEL_QBSP2 ))
@@ -258,6 +273,7 @@ static void SubdividePolygon_r( model_t *loadmodel, msurface_t *warpface, int nu
 	gu_poly_t *poly = Mem_Calloc( loadmodel->mempool, sizeof( gu_poly_t ) + numverts * sizeof( gu_vert_t ));
 	poly->next = GU_POLYS( warpface );
 	poly->flags = warpface->flags;
+	poly->lmscale[0] = poly->lmscale[1] = 1.0f;
 	warpface->polys = (glpoly2_t *)poly;
 	poly->numverts = numverts;
 
@@ -432,7 +448,7 @@ static void R_PolysBegin( const model_t *world )
 	const int numsurfs = world->firstmodelsurface + world->nummodelsurfaces;
 
 	for( int i = 0; i < numsurfs; i++ )
-		size += GU_POLY_SIZE( world->surfaces[i].numedges );
+		size += GU_POLY_SIZE( world->surfaces[i].numedges, R_SurfaceHasLmVerts( &world->surfaces[i] ));
 
 	if( size < LP_MINSIZE )
 		return;
@@ -470,6 +486,7 @@ static int GL_BuildPolygonFromSurface( model_t *mod, msurface_t *fa )
 
 	// reconstruct the polygon
 	int lnumverts = fa->numedges;
+	const qboolean lmverts = R_SurfaceHasLmVerts( fa );
 
 	// detach if already created, reconstruct again
 	gu_poly_t *poly = GU_POLYS( fa );
@@ -480,31 +497,39 @@ static int GL_BuildPolygonFromSurface( model_t *mod, msurface_t *fa )
 #if XASH_PSP
 	if( R_PolyIsLazy( mod, fa ))
 	{
-		if( !poly && !( poly = R_PolyAlloc( GU_POLY_SIZE( lnumverts ))))
+		if( !poly && !( poly = R_PolyAlloc( GU_POLY_SIZE( lnumverts, lmverts ))))
 			return nColinElim;
 	}
 	else
 #endif
-	poly = Mem_Realloc( mod->mempool, poly, GU_POLY_SIZE( lnumverts ));
+	poly = Mem_Realloc( mod->mempool, poly, GU_POLY_SIZE( lnumverts, lmverts ));
 	poly->next = GU_POLYS( fa );
 	poly->chain = NULL; // R_PolyAlloc doesn't clear it
 	poly->flags = fa->flags;
+	if( lmverts )
+		SetBits( poly->flags, GU_POLY_LMVERTS );
 	fa->polys = (glpoly2_t *)poly;
 	poly->numverts = lnumverts;
 
+	// with lmverts only: the lightmap vertices
 	gu_vert_t *lm = &poly->verts[lnumverts];
 
 	for( int i = 0; i < lnumverts; i++ )
 	{
 		R_GetEdgePosition( mod, fa, i, poly->verts[i].xyz );
 		R_TextureCoord( poly->verts[i].xyz, fa, poly->verts[i].uv );
-		VectorCopy( poly->verts[i].xyz, lm[i].xyz );
-		R_LightmapCoord( lm[i].xyz, fa, sample_size, lm[i].uv );
+		if( lmverts )
+		{
+			VectorCopy( poly->verts[i].xyz, lm[i].xyz );
+			R_LightmapCoord( lm[i].xyz, fa, sample_size, lm[i].uv );
+		}
 	}
 
 	// the texture repeats: whole repeats away from the polygon's middle, the GE's 24 bit
 	// floats get less accurate with the size of the coordinates. Detail textures don't
 	// repeat with it, they get seams if their scale isn't an integer.
+	float shift[2];
+
 	for( int j = 0; j < 2; j++ )
 	{
 		float lo = poly->verts[0].uv[j], hi = lo;
@@ -515,10 +540,28 @@ static int GL_BuildPolygonFromSurface( model_t *mod, msurface_t *fa )
 			hi = Q_max( hi, poly->verts[i].uv[j] );
 		}
 
-		const float shift = floorf(( lo + hi ) * 0.5f );
+		shift[j] = floorf(( lo + hi ) * 0.5f );
 
 		for( int i = 0; i < lnumverts; i++ )
-			poly->verts[i].uv[j] -= shift;
+			poly->verts[i].uv[j] -= shift[j];
+	}
+
+	// R_LightmapCoord from the texture coordinates: ( uv + shift ) * size is the texinfo's
+	// dot product, the same one with the lightmap's own vectors
+	poly->lmscale[0] = poly->lmscale[1] = 1.0f;
+	poly->lmoffset[0] = poly->lmoffset[1] = 0.0f;
+	if( !lmverts && fa->info && fa->texinfo && fa->texinfo->texture && !FBitSet( fa->flags, SURF_DRAWTURB ))
+	{
+		const mextrasurf_t *info = fa->info;
+		const float size[2] = { fa->texinfo->texture->width, fa->texinfo->texture->height };
+		const float light[2] = { fa->light_s, fa->light_t };
+		const float block = BLOCK_SIZE * sample_size;
+
+		for( int j = 0; j < 2; j++ )
+		{
+			poly->lmscale[j] = size[j] / block;
+			poly->lmoffset[j] = ( shift[j] * size[j] - info->lightmapmins[j] + light[j] * sample_size + sample_size * 0.5f ) / block;
+		}
 	}
 
 	// remove co-linear points - Ed
@@ -543,7 +586,8 @@ static int GL_BuildPolygonFromSurface( model_t *mod, msurface_t *fa )
 				for( int j = i + 1; j < lnumverts; j++ )
 				{
 					poly->verts[j - 1] = poly->verts[j];
-					lm[j - 1] = lm[j];
+					if( lmverts )
+						lm[j - 1] = lm[j];
 				}
 
 				// retry next vertex next time, which is now current vertex
@@ -554,7 +598,7 @@ static int GL_BuildPolygonFromSurface( model_t *mod, msurface_t *fa )
 		}
 
 		// lightmap vertices must follow the texture vertices
-		if( lnumverts != poly->numverts )
+		if( lmverts && lnumverts != poly->numverts )
 			memmove( &poly->verts[lnumverts], lm, lnumverts * sizeof( gu_vert_t ));
 	}
 
@@ -1047,6 +1091,75 @@ static void GU_DrawPolyVertsCopy( gu_vert_t *verts, int numverts )
 	gu_vert_t *out = extGuGetMemoryNoStall( sizeof( gu_vert_t ) * numverts );
 	memcpy( out, verts, sizeof( gu_vert_t ) * numverts );
 	extGuDrawArrayBatched( GU_TRIANGLE_FAN, GU_TEXTURE_32BITF | GU_VERTEX_32BITF, numverts, out );
+}
+
+/*
+================
+R_LmCoordCmds
+
+the GE commands that make a polygon's texture coordinates its lightmap coordinates
+(USCALE, VSCALE, UOFFSET, VOFFSET: 4 words), with a dynamic lightmap's offset too.
+R_LmCoordReset after the lightmap pass
+================
+*/
+static inline uint R_GeFloat( int cmd, float f )
+{
+	union { float f; uint i; } v = { .f = f };
+	return ((uint)cmd << 24 ) | ( v.i >> 8 );
+}
+
+// last: the scale sent before in this run of draws ({ -1, -1 } at first), it's mostly the same
+static uint *R_LmCoordCmds( uint *p, const gu_poly_t *poly, float soffset, float toffset, float *last )
+{
+	if( poly->lmscale[0] != last[0] || poly->lmscale[1] != last[1] )
+	{
+		*p++ = R_GeFloat( 72, poly->lmscale[0] );
+		*p++ = R_GeFloat( 73, poly->lmscale[1] );
+		last[0] = poly->lmscale[0];
+		last[1] = poly->lmscale[1];
+	}
+	*p++ = R_GeFloat( 74, poly->lmoffset[0] - soffset );
+	*p++ = R_GeFloat( 75, poly->lmoffset[1] - toffset );
+	return p;
+}
+
+// a polygon whose lightmap coordinates can be drawn: what the GE gets is sane (a bad one
+// would be drawn with any scale)
+static qboolean R_LmPolyOk( const gu_poly_t *poly, int numverts )
+{
+	for( int j = 0; j < 2; j++ )
+	{
+		if( !isfinite( poly->lmscale[j] ) || fabsf( poly->lmscale[j] ) > 64.0f
+			|| !isfinite( poly->lmoffset[j] ) || fabsf( poly->lmoffset[j] ) > 4096.0f )
+			return false;
+	}
+	return poly->numverts == numverts && numverts >= 3 && numverts <= 255;
+}
+
+// R_LmPolyOk on the main CPU: the first bad one is reported
+static qboolean R_LmPolyCheck( const gu_poly_t *poly, int numverts, const char *where )
+{
+	static qboolean reported;
+
+	if( R_LmPolyOk( poly, numverts ))
+		return true;
+
+	if( !reported )
+	{
+		reported = true;
+		gEngfuncs.Con_Printf( S_ERROR "%s: bad lightmap polygon %p: %d (%d) verts, flags 0x%x, scale %g %g, offset %g %g\n", where,
+			poly, poly->numverts, numverts, poly->flags, poly->lmscale[0], poly->lmscale[1], poly->lmoffset[0], poly->lmoffset[1] );
+	}
+	return false;
+}
+
+static uint *R_LmCoordResetCmds( uint *p )
+{
+	*p++ = R_GeFloat( 72, 1.0f );
+	*p++ = R_GeFloat( 73, 1.0f );
+	*p++ = R_GeFloat( 74, 0.0f );
+	*p++ = R_GeFloat( 75, 0.0f );
+	return p;
 }
 
 /*
@@ -2185,16 +2298,31 @@ the lightmap pass of a page, in R_BlendLightmaps
 */
 static void R_WorldSurfsDrawLightmaps( int page )
 {
+	if( ws_lmhead[page] == WS_NONE )
+		return;
+
+	float last[2] = { -1.0f, -1.0f };
+
 	for( int s = ws_lmhead[page]; s != WS_NONE; s = ws_surfs[s].lmnext )
 	{
 		const gu_wsurf_t *w = &ws_surfs[s];
+		const gu_poly_t *poly = GU_POLY_OF( w->verts );
+
+		if( GU_WorldListFull( ))
+			break;
+		if( !R_LmPolyCheck( poly, w->numverts, __func__ ))
+			continue;
+
 		uint *p = extGuCmdBegin();
 
 		*p++ = LM_CLOAD;
+		p = R_LmCoordCmds( p, poly, 0.0f, 0.0f, last );
 		extGuCmdEnd( p );
-		R_WorldSurfDraw( w, w->verts + w->numverts );
+		R_WorldSurfDraw( w, (gu_vert_t *)GU_POLY_LM( poly ));
 	}
 
+	uint *p = extGuCmdBegin();
+	extGuCmdEnd( R_LmCoordResetCmds( p ));
 	ws_lmhead[page] = WS_NONE;
 }
 
@@ -2229,7 +2357,7 @@ static CVAR_DEFINE_AUTO( r_brushes_me, "1", FCVAR_ARCHIVE, "the same for the sta
 #define MEWORLD_MAXVIS	4096	// visible plain surfaces
 #define MEWORLD_MAXLIST	1024	// surfaces for the main CPU, of each kind
 #define MEWORLD_MAXLEAFS	256	// leaves with efrags
-#define MEWORLD_CMDS	18432	// GE commands of all lists of a frame (deluge_beta_v3: up to ~13600, then a CLOAD per lightmap draw)
+#define MEWORLD_CMDS	24576	// GE commands of all lists of a frame (deluge_beta_v3: up to ~13600 with 1 word a lightmap draw, now 5: CLOAD, the lightmap coordinates)
 #define MEWORLD_BUFFERS	3	// the GE may still read the lists of two frames (R_NextFrame), R_MeWorldEarly writes the next one's
 #define MEWORLD_MAXBIND	48	// GE commands of one bind
 #define MEWORLD_MAXBRUSHES	128	// static brush models
@@ -2295,6 +2423,7 @@ typedef struct
 	uint		*p;		// end of the commands
 	uint		base;		// the last BASE in this list, ~0 none yet
 	int		full;
+	int		badlm;		// lightmap polygons R_LmPolyOk refused, for the main CPU's report
 	int		numvis, numtextures;
 	meworld_res_t	*res;
 	int		who;
@@ -2722,16 +2851,29 @@ static void R_MeCommands( meworld_job_t *job )
 		if( !R_MeBind( job, tr.lightmapTextures[i] ))
 			return;
 
+		float last[2] = { -1.0f, -1.0f };
+
 		for( int n = out->lmhead[i]; n != WS_NONE; n = out->vis[n].lmnext )
 		{
-			if( !R_MeSpace( job, 1 ))
+			const gu_poly_t *poly = GU_POLY_OF( out->vis[n].verts );
+
+			if( !R_LmPolyOk( poly, out->vis[n].numverts ))
+			{
+				job->badlm++;
+				continue;
+			}
+			if( !R_MeSpace( job, 5 ))
 				return;
 			*job->p++ = LM_CLOAD;
-			if( !R_MeDrawVerts( job, out->vis[n].verts + out->vis[n].numverts, out->vis[n].numverts ))
+			job->p = R_LmCoordCmds( job->p, poly, 0.0f, 0.0f, last );
+			if( !R_MeDrawVerts( job, GU_POLY_LM( poly ), out->vis[n].numverts ))
 				return;
 		}
 	}
 
+	if( !R_MeSpace( job, 4 ))
+		return;
+	job->p = R_LmCoordResetCmds( job->p );
 	R_MeListEnd( job );
 }
 
@@ -3252,6 +3394,14 @@ static void R_MeResultUse( const volatile meworld_res_t *res )
 	}
 
 	r_stats.c_world_polys += res->numpolys;
+	if( r_meworld.job.badlm )
+	{
+		static qboolean reported;
+
+		if( !reported )
+			gEngfuncs.Con_Printf( S_ERROR "R_MeCommands: %d bad lightmap polygons skipped\n", r_meworld.job.badlm );
+		reported = true;
+	}
 	r_meworld.texlist = R_MeListAddress( res->texlist );
 	r_meworld.lmlist = R_MeListAddress( res->lmlist );
 }
@@ -3699,20 +3849,28 @@ Render lightmaps
 */
 static void DrawGLPolyChain( gu_poly_t *p, float soffset, float toffset )
 {
-	const qboolean dynamic = soffset != 0.0f || toffset != 0.0f;
+	float last[2] = { -1.0f, -1.0f };
 
-	if( dynamic ) sceGuTexOffset( -soffset, -toffset );
+	if( !p )
+		return;
 
 	for( ; p != NULL; p = p->chain )
 	{
+		if( GU_WorldListFull( ))
+			break;
+		if( !R_LmPolyCheck( p, p->numverts, __func__ ))
+			continue;
+
 		uint *cmd = extGuCmdBegin();
 
 		*cmd++ = LM_CLOAD;
+		cmd = R_LmCoordCmds( cmd, p, soffset, toffset, last );
 		extGuCmdEnd( cmd );
-		GU_DrawPoly( p, &p->verts[p->numverts] );
+		GU_DrawPoly( p, GU_POLY_LM( p ));
 	}
 
-	if( dynamic ) sceGuTexOffset( 0.0f, 0.0f );
+	uint *cmd = extGuCmdBegin();
+	extGuCmdEnd( R_LmCoordResetCmds( cmd ));
 }
 
 static qboolean R_HasLightmap( void )
@@ -4985,6 +5143,9 @@ loc0:
 
 	if( clipflags && !r_nocull.value )
 	{
+		const vec3_t mins = { node->minmaxs[0], node->minmaxs[1], node->minmaxs[2] }; // shorts on the PSP
+		const vec3_t maxs = { node->minmaxs[3], node->minmaxs[4], node->minmaxs[5] };
+
 		for( int i = 0; i < 6; i++ )
 		{
 			const mplane_t	*p = &RI.frustum.planes[i];
@@ -4992,7 +5153,7 @@ loc0:
 			if( !FBitSet( clipflags, BIT( i )))
 				continue;
 
-			int clipped = BOX_ON_PLANE_SIDE( node->minmaxs, node->minmaxs + 3, p );
+			int clipped = BOX_ON_PLANE_SIDE( mins, maxs, p );
 			if( clipped == 2 ) return;
 			if( clipped == 1 ) ClearBits( clipflags, BIT( i ));
 		}
@@ -5149,6 +5310,9 @@ static void R_DrawWorldTopView( mnode_t *node, uint clipflags )
 
 		if( clipflags && !r_nocull.value )
 		{
+			const vec3_t mins = { node->minmaxs[0], node->minmaxs[1], node->minmaxs[2] }; // shorts on the PSP
+			const vec3_t maxs = { node->minmaxs[3], node->minmaxs[4], node->minmaxs[5] };
+
 			for( int i = 0; i < 6; i++ )
 			{
 				const mplane_t	*p = &RI.frustum.planes[i];
@@ -5156,7 +5320,7 @@ static void R_DrawWorldTopView( mnode_t *node, uint clipflags )
 				if( !FBitSet( clipflags, BIT( i )))
 					continue;
 
-				int clipped = BOX_ON_PLANE_SIDE( node->minmaxs, node->minmaxs + 3, p );
+				int clipped = BOX_ON_PLANE_SIDE( mins, maxs, p );
 				if( clipped == 2 ) return;
 				if( clipped == 1 ) ClearBits( clipflags, BIT( i ));
 			}
@@ -5473,14 +5637,18 @@ static void GL_CreateSurfaceLightmap( msurface_t *surf, model_t *loadmodel )
 	int smax = ( info->lightextents[0] / sample_size ) + 1;
 	int tmax = ( info->lightextents[1] / sample_size ) + 1;
 
-	if( !LM_AllocBlock( smax, tmax, &surf->light_s, &surf->light_t ))
+	int light_s, light_t; // shorts in msurface_t
+
+	if( !LM_AllocBlock( smax, tmax, &light_s, &light_t ))
 	{
 		LM_UploadBlock( false );
 		LM_InitBlock();
 
-		if( !LM_AllocBlock( smax, tmax, &surf->light_s, &surf->light_t ))
+		if( !LM_AllocBlock( smax, tmax, &light_s, &light_t ))
 			gEngfuncs.Host_Error( "%s: full\n", __func__ );
 	}
+	surf->light_s = light_s;
+	surf->light_t = light_t;
 
 	surf->lightmaptexturenum = gl_lms.current_lightmap_texture;
 

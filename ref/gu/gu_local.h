@@ -202,20 +202,28 @@ typedef struct
 	float xyz[3];
 } gu_vert_t;
 
-// ref_gu stores surface and decal polygons in its own layout instead of glpoly2_t:
-// numverts texture vertices followed by numverts lightmap vertices (same xyz, lightmap st)
+// ref_gu stores surface polygons in its own layout instead of glpoly2_t: numverts texture
+// vertices. The lightmap pass draws the same ones: its coordinates are the texture's scaled
+// and moved (the same texinfo vectors), the GE does it with lmscale and lmoffset (TexScale,
+// TexOffset). A surface with lightmap vectors of its own (GU_POLY_LMVERTS) has numverts
+// lightmap vertices after them instead (same xyz, lightmap st), drawn with scale 1, offset 0
 typedef struct gu_poly_s
 {
 	struct gu_poly_s	*next;
 	struct gu_poly_s	*chain;
 	int		numverts;
 	int		flags;		// for SURF_UNDERWATER
-	gu_vert_t	verts[];	// variable sized (xyz s1t1 + lm(xyz s2t2))
+	float		lmscale[2];
+	float		lmoffset[2];
+	gu_vert_t	verts[];	// variable sized (xyz s1t1, with GU_POLY_LMVERTS + lm(xyz s2t2))
 } gu_poly_t;
 
 #define GU_POLYS( x ) ((gu_poly_t *)( x )->polys )
 #define GU_POLY_NOCLIP BIT( 30 ) // set while drawing a surface whose box is inside the clip planes
-#define GU_POLY_SIZE( numverts ) ( sizeof( gu_poly_t ) + ( numverts ) * 2 * sizeof( gu_vert_t ))
+#define GU_POLY_LMVERTS BIT( 29 ) // lightmap vertices of its own after the texture ones
+#define GU_POLY_SIZE( numverts, lmverts ) ( sizeof( gu_poly_t ) + ( numverts ) * (( lmverts ) ? 2 : 1 ) * sizeof( gu_vert_t ))
+#define GU_POLY_LM( p ) ( FBitSet(( p )->flags, GU_POLY_LMVERTS ) ? &( p )->verts[( p )->numverts] : ( p )->verts )
+#define GU_POLY_OF( v ) ((gu_poly_t *)((byte *)( v ) - offsetof( gu_poly_t, verts )))
 
 typedef struct
 {

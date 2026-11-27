@@ -149,7 +149,11 @@ typedef struct mnode_s
 	int		contents;		// 0, to differentiate from leafs
 	int		visframe;		// node needs to be traversed if current
 
+#if XASH_PSP
+	short		minmaxs[6];	// for bounding box culling (the file's, BSP30 has them as shorts; less memory)
+#else
 	float		minmaxs[6];	// for bounding box culling
+#endif
 	struct mnode_s	*parent;
 
 // node specific
@@ -208,7 +212,11 @@ typedef struct mleaf_s
 	int		contents;
 	int		visframe;		// node needs to be traversed if current
 
+#if XASH_PSP
+	short		minmaxs[6];	// for bounding box culling (the file's, BSP30 has them as shorts; less memory)
+#else
 	float		minmaxs[6];	// for bounding box culling
+#endif
 
 	struct mnode_s	*parent;
 // leaf specific
@@ -293,12 +301,13 @@ struct msurface_s
 	int		flags;		// see SURF_ #defines
 
 	int		firstedge;	// look up in model->surfedges[], negative numbers
-	int		numedges;		// are backwards edges
+	short		numedges;		// are backwards edges (a short in the file)
+	short		lightmaptexturenum;
 
 	short		texturemins[2];
 	short		extents[2];
 
-	int		light_s, light_t;	// gl lightmap coordinates
+	short		light_s, light_t;	// gl lightmap coordinates
 
 	glpoly2_t		*polys;		// multiple if warped
 	struct msurface_s	*texturechain;
@@ -310,9 +319,8 @@ struct msurface_s
 	int		dlightbits;	// dynamically generated. Indicates if the surface illumination
 					// is modified by an animated light.
 
-	int		lightmaptexturenum;
 	byte		styles[MAXLIGHTMAPS];
-	int		cached_light[MAXLIGHTMAPS];	// values currently used in lightmap
+	short		cached_light[MAXLIGHTMAPS];	// values currently used in lightmap (light style values, < 6000)
 	mextrasurf_t	*info;		// pointer to surface extradata (was cached_dlight)
 
 	color24		*samples;		// note: this is the actual lightmap data for this surface
@@ -421,6 +429,11 @@ typedef struct model_s
 // additional model data
 //
 	cache_user_t	cache;		// only access through Mod_Extradata
+#if XASH_PSP
+	// brush models: the vertex of each surfedge, instead of surfedges and edges (freed after
+	// the load, Mod_MakeCorners). At the end: the client library doesn't see it
+	unsigned short	*corners;
+#endif
 } model_t;
 
 typedef struct alight_s
@@ -603,7 +616,12 @@ typedef struct
 #define MAX_CLIENT_SPRITES	512	// SpriteTextures (0-256 hud, 256-512 client)
 #define MAX_REQUESTS	64
 
+#if XASH_PSP
+STATIC_CHECK_SIZEOF( mnode_t, 40, 40 );
+STATIC_CHECK_SIZEOF( msurface_t, 76, 76 );
+#else
 STATIC_CHECK_SIZEOF( mnode_t, 52, 72 );
+#endif
 #if XASH_PSP
 STATIC_CHECK_SIZEOF( mextrasurf_t, 40, 40 );
 #else

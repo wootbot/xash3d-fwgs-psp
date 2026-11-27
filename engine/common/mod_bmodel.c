@@ -3034,6 +3034,52 @@ static void Mod_LoadSurfEdges( model_t *mod, dbspmodel_t *bmod )
 	mod->numsurfedges = bmod->numsurfedges;
 }
 
+#if XASH_PSP
+/*
+=================
+Mod_MakeCorners
+
+after the load only the vertex of each surfedge is used (the polygons on demand,
+Mod_PointInFace): 2 bytes each instead of the surfedge (4) and the edges (4 each).
+dis_hl: 335 KB instead of 998
+=================
+*/
+static void Mod_MakeCorners( model_t *mod )
+{
+	const qboolean qbsp2 = FBitSet( mod->flags, MODEL_QBSP2 ) ? true : false;
+
+	mod->corners = NULL;
+	if( mod->numsurfedges <= 0 || mod->numvertexes > 65536 || !mod->surfedges || !( qbsp2 ? (void *)mod->edges32 : (void *)mod->edges16 ))
+		return;
+
+	unsigned short *corners = Mem_Malloc( mod->mempool, mod->numsurfedges * sizeof( *corners ));
+
+	for( int i = 0; i < mod->numsurfedges; i++ )
+	{
+		const int e = mod->surfedges[i];
+		int v = 0;
+
+		// as Mod_FaceVertex
+		if( e > -mod->numedges && e < mod->numedges )
+		{
+			if( qbsp2 )
+				v = e > 0 ? mod->edges32[e].v[0] : mod->edges32[-e].v[1];
+			else v = e > 0 ? mod->edges16[e].v[0] : mod->edges16[-e].v[1];
+		}
+		corners[i] = v >= 0 && v < mod->numvertexes ? v : 0;
+	}
+
+	Mem_Free( mod->surfedges );
+	if( qbsp2 )
+		Mem_Free( mod->edges32 );
+	else Mem_Free( mod->edges16 );
+	mod->surfedges = NULL;
+	mod->edges16 = NULL;
+	mod->edges32 = NULL;
+	mod->corners = corners;
+}
+#endif
+
 /*
 =================
 Mod_LoadMarkSurfaces
@@ -5044,6 +5090,9 @@ static qboolean Mod_LoadBmodelLumps( model_t *mod, byte *mod_base, size_t buffer
 
 	// preform some post-initalization
 	Mod_MakeHull0( mod, bmod );
+#if XASH_PSP
+	Mod_MakeCorners( mod ); // before the submodels copy the model
+#endif
 	Mod_SetupSubmodels( mod, bmod );
 
 	if( isworld )

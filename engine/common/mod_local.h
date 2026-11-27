@@ -141,6 +141,10 @@ of mfacebevel_t
 */
 static inline const float *Mod_FaceVertex( const model_t *mod, int surfedge )
 {
+#if XASH_PSP
+	if( mod->corners )
+		return mod->vertexes[mod->corners[surfedge]].position;
+#endif
 	const int e = mod->surfedges[surfedge];
 
 	if( FBitSet( mod->flags, MODEL_QBSP2 ))

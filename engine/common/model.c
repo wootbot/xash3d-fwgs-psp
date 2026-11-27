@@ -604,7 +604,7 @@ void Mod_BeginPrecache( void )
 		return;
 
 	// the renderer's copy of the world: surfaces, nodes, lightmaps, polygons
-	size_t polys = w->numsurfedges * 40 + w->numsurfaces * 32;
+	size_t polys = w->numsurfedges * 20 + w->numsurfaces * 48; // one vertex set (the lightmap pass draws it too)
 
 	mod_reserve = w->numsurfaces * 34 + ( w->numnodes + w->numleafs ) * 36 + w->nummarksurfaces * 2;
 	mod_reserve += ( w->numsurfaces - w->nummodelsurfaces ) * 32;

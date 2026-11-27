@@ -1312,3 +1312,24 @@ on the server with bots), `cmd follownext 0`, `cmd specmode 4` (first person). S
   rmk_medic 288 -> 54 KB (dis_hl keeps their 512x512 textures at 64-128). `dis_hl` replay: no model waits
   at all (5 that ended and 2 that never loaded before), no texture out of memory, free heap 5.2-5.7 MB at
   the end.
+- 2026-11-27: smaller map structures on the PSP: `msurface_t` 92 -> 76 bytes (numedges, the lightmap page
+  and coordinates, the cached light style values as shorts), node and leaf boxes as the BSP30 file's shorts
+  (`mnode_t` 52 -> 40). The client library doesn't use them (hlsdk's `cl_dll` has no `msurface_t`). `dis_hl`:
+  19.10 MB free after the map instead of 18.19, replay without missing geometry or wrong lightmaps, no
+  model waits. 16-bit world polygon vertices were dropped: 17% of the vertices of 26 maps from the server
+  aren't on the unit grid (6% on dis_hl and c1a0, up to 59%), some maps go past +-8192.
+- 2026-11-27: world polygons with one vertex set: the lightmap coordinates are the texture coordinates
+  scaled and moved (same texinfo vectors), the GE does it per polygon (TexScale/TexOffset, the scale only
+  when it changes) in the three lightmap draw paths (world chains, the ME's lists, `DrawGLPolyChain`);
+  surfaces with lightmap vectors of their own keep a second set (`GU_POLY_LMVERTS`). dis_hl: 6212 ->
+  3845 KB for all polygons, the whole map fits in 31 chunks (40 = 5 MB weren't enough), no "no memory for
+  world polygons", 68.8 fps average over the replay (65.9 before). The first build shut the PSP down at the
+  blue key: the world's part of the display list got full for the first time (all of the view's polygons
+  exist now) and the lightmap passes went on writing 5 words a skipped surface past the end of the list.
+  The passes stop when it's full now, the polygon values the GE gets are checked. In the busiest views the
+  world's part of the list (320 KB) is the limit now: 85-161 frames a minute cut there near the blue key.
+- 2026-11-27: brush models keep only the vertex of each surfedge after the load (`Mod_MakeCorners`, 2 bytes
+  each in `model_t::corners`, at the end of the struct): surfedges and edges are freed. dis_hl 998 -> 335
+  KB, 19.74 MB free after the map instead of 19.10; replay without missing geometry, no waits, 68.5 fps.
+  Studio GE meshes with 16-bit positions were dropped: the scale would go into the bone matrices and
+  scale the 8-bit normals (the lighting) too.
