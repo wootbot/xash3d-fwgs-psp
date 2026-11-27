@@ -1356,3 +1356,15 @@ on the server with bots), `cmd follownext 0`, `cmd specmode 4` (first person). S
   polygons not); not for remapped textures. `psp_mod_tinytest 1` forces it (own textures 10 s later),
   `2` keeps them 16x16. `dis_hl` replay: no model waits, no errors, 37 models with mesh pieces, free heap
   in the last two minutes 7.8-7.9 MB instead of 6.9-7.1.
+- 2026-11-27: rejoins of the same map. A server-side restart ran out of memory on the rejoin (the sky's
+  256 KB in the imagelib): room is made while connecting too, and the imagelib's buffers come from P5 RAM
+  (`ImageLib Pool`, MEM_VOLATILE; the copies textures keep stay in the heap, `ImageLib Kept`): 11.4 MB
+  free at the rejoin instead of 6.8, no models freed for the sky. Diagnostics: `psp_heapmap owners` (who
+  sits between free blocks of 32 KB or more), `memlist <KB> <pool name part>`. Three dis_hl replays in a
+  row found three more: `CL_ConvertImageToWAD3` (the spray, GoldSrc protocol) leaked its 64x64 image on
+  success, 9 blocks in P5 RAM per connect that split the room a 2 MB model file needed; a raw sound
+  channel's 128 KB block was a Host_Error on the rejoin (soft fail now, the samples are skipped); and
+  `Mod_MakeRoomFor` chilled every model for that 2 MB file (no such block with 10 MB free), it stops at
+  1 MB now. After the fixes: three sessions, no errors, P5 RAM at 5 blocks throughout, one "no memory
+  for world polygons" (session 1). `psp_mod_flush 1` (free all models and sprites at the map's start)
+  didn't help: 2.2 MB free at the end of the third session against 6.2 in the second, it stays off.

@@ -979,14 +979,19 @@ qboolean Mod_FreeIdleModel( void )
 Mod_MakeRoomFor
 
 an allocation failed in a game or while connecting to one: can it be tried again?
+Not for a block of more than MOD_ROOM_MAX: freeing models doesn't make one in a heap
+in pieces (dis_hl: a 2 MB model file chilled every model, then 10 MB were free, the
+largest block 640 KB), the caller tries later
 ==================
 */
+#define MOD_ROOM_MAX ( 1024 * 1024 )
+
 qboolean Mod_MakeRoomFor( size_t size )
 {
 	static qboolean active;
 	qboolean ok;
 
-	if( active || mod_loading || cls.state < ca_connected || cls.state > ca_active || SV_Active( ))
+	if( active || mod_loading || size > MOD_ROOM_MAX || cls.state < ca_connected || cls.state > ca_active || SV_Active( ))
 		return false;
 
 	active = true;

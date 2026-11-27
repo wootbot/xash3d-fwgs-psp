@@ -1295,7 +1295,17 @@ rawchan_t *S_FindRawChannel( int entnum, qboolean create )
 	if( !snd.raw_channels[best] )
 	{
 		size_t raw_samples = MAX_RAW_SAMPLES;
+#if XASH_PSP
+		// 128 KB in one piece: a heap in pieces may have none (a rejoin's Host_Error),
+		// the samples are skipped then and it's tried again with the next ones
+		Mem_SetSoftFail( true );
 		snd.raw_channels[best] = Mem_Calloc( sndpool, sizeof( *ch ) + sizeof( portable_samplepair_t ) * raw_samples );
+		Mem_SetSoftFail( false );
+		if( !snd.raw_channels[best] )
+			return NULL;
+#else
+		snd.raw_channels[best] = Mem_Calloc( sndpool, sizeof( *ch ) + sizeof( portable_samplepair_t ) * raw_samples );
+#endif
 		snd.raw_channels[best]->max_samples = raw_samples;
 	}
 

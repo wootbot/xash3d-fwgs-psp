@@ -244,6 +244,10 @@ void S_StreamBackgroundTrack( void )
 
 	rawchan_t *ch = S_FindRawChannel( S_RAW_SOUND_BACKGROUNDTRACK, true );
 
+#if XASH_PSP
+	if( !ch ) // no memory for it now (S_FindRawChannel)
+		return;
+#endif
 	Assert( ch != NULL );
 
 	// see how many samples should be copied into the raw buffer

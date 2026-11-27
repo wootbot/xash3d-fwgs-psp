@@ -112,6 +112,7 @@ qboolean CL_ConvertImageToWAD3( const char *filename )
 	rgbdata_t	*image = NULL;
 	rgbdata_t	*quant = NULL;
 	rgbdata_t	temp_image = {0};
+	qboolean	ok = false;
 
 	image = CL_LoadAndPrepareImage( filename, &width, &height );
 	if( !image )
@@ -164,12 +165,12 @@ qboolean CL_ConvertImageToWAD3( const char *filename )
 	if( is_indexed_img )
 		temp_image.flags |= IMAGE_GRADIENT_DECAL;
 
-	return FS_SaveImage( SPRAY_FILENAME, &temp_image );
+	ok = FS_SaveImage( SPRAY_FILENAME, &temp_image );
 
 cleanup:
 	if( image )
 		FS_FreeImage( image );
 	if( quant )
 		FS_FreeImage( quant );
-	return false;
+	return ok;
 }
