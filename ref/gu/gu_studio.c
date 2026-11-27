@@ -11744,13 +11744,49 @@ static void R_StudioLoadTexture( model_t *mod, studiohdr_t *phdr, mstudiotexture
 
 	if( !load_external )
 	{
-		// NOTE: replace index with pointer to start of imagebuffer, ImageLib expected it
-		gEngfuncs.Image_SetMDLPointer((byte *)phdr + ptexture->index);
+		byte *pixels = (byte *)phdr + ptexture->index;
+		mstudiotexture_t *in = ptexture;
 		size_t size = sizeof( mstudiotexture_t ) + ptexture->width * ptexture->height + 768;
+		byte *small = NULL;
+#if XASH_PSP
+		// no room for it: a few pixels of it (point sampled from the file's, no buffer of 4
+		// bytes a pixel of the whole) until there is. The coordinates are scaled by the
+		// file's size (ptexture's), not the texture's
+		const int cap = Mod_PSPStudioTextureCap();
+
+		if( cap > 0 && !tx && ( ptexture->width > cap || ptexture->height > cap ))
+		{
+			const int w = Q_min( ptexture->width, cap ), h = Q_min( ptexture->height, cap );
+
+			if(( small = malloc( sizeof( mstudiotexture_t ) + w * h + 768 )))
+			{
+				mstudiotexture_t *t = (mstudiotexture_t *)small;
+				byte *out = small + sizeof( *t );
+
+				*t = *ptexture;
+				t->width = w;
+				t->height = h;
+				for( int y = 0; y < h; y++ )
+				{
+					const byte *row = pixels + (( 2 * y + 1 ) * ptexture->height / ( 2 * h )) * ptexture->width;
+
+					for( int x = 0; x < w; x++ )
+						out[y * w + x] = row[( 2 * x + 1 ) * ptexture->width / ( 2 * w )];
+				}
+				memcpy( out + w * h, pixels + ptexture->width * ptexture->height, 768 );
+				pixels = out;
+				in = t;
+				size = sizeof( *t ) + w * h + 768;
+			}
+		}
+#endif
+		// NOTE: replace index with pointer to start of imagebuffer, ImageLib expected it
+		gEngfuncs.Image_SetMDLPointer( pixels );
 
 		// build the texname
 		Q_snprintf( texname, sizeof( texname ), "#%s/%s.mdl", mdlname, name );
-		ptexture->index = GL_LoadTexture( texname, (byte *)ptexture, size, flags );
+		ptexture->index = GL_LoadTexture( texname, (byte *)in, size, flags );
+		free( small );
 	}
 
 	if( !ptexture->index )

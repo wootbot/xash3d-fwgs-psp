@@ -611,6 +611,30 @@ FS_CopyImage
 make an image copy
 ================
 */
+#if XASH_PSP
+/*
+================
+Image_PSPCopyKept
+
+a copy that stays (a texture's source, TF_KEEP_SOURCE: fonts, players' colors) goes
+into the heap: the image pool is in P5 RAM for the short-lived ones
+================
+*/
+rgbdata_t *Image_PSPCopyKept( const rgbdata_t *in )
+{
+	static poolhandle_t kept;
+	const poolhandle_t saved = host.imagepool;
+
+	if( !kept )
+		kept = Mem_AllocPool( "ImageLib Kept" );
+	host.imagepool = kept;
+	rgbdata_t *out = FS_CopyImage( in );
+	host.imagepool = saved;
+
+	return out;
+}
+#endif
+
 rgbdata_t *FS_CopyImage( const rgbdata_t *in )
 {
 	int	palSize = 0;

@@ -1269,8 +1269,8 @@ void Mod_LoadStudioModel( model_t *mod, void *buffer, size_t buffersize, qboolea
 		mod->cache.data = phdr; // Mod_StudioUnloadTextures if it's abandoned
 		ref.dllFuncs.Mod_StudioLoadTextures( mod, phdr );
 
-		// the animations stay on the stick, they're loaded as they are played
-		byte *data = Mod_StudioSplitAnims( mod, (const byte *)phdr, phdr->texturedataindex );
+		// the animations stay on the stick, they're loaded as they are played; the meshes go in pieces
+		byte *data = Mod_StudioSplit( mod, (const byte *)phdr, phdr->texturedataindex );
 
 		if( !data )
 		{
@@ -1327,6 +1327,9 @@ void Mod_LoadStudioModel( model_t *mod, void *buffer, size_t buffersize, qboolea
 	mod->numframes = Mod_StudioBodyVariations( mod );
 	mod->radius = RadiusFromBounds( mod->mins, mod->maxs );
 	mod->flags = phdr->flags; // copy header flags
+#if XASH_PSP
+	ClearBits( mod->flags, MODEL_STUDIO_TINY ); // Mod_WarmFrom sets it
+#endif
 
 	if( loaded ) *loaded = true;
 }

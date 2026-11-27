@@ -297,8 +297,21 @@ void Mod_StudioHullBounds( void *buffer, vec3_t mins, vec3_t maxs );
 //
 // platform/psp/modanim_psp.c: animations on demand
 //
-size_t Mod_StudioAnimBytes( const studiohdr_t *hdr, size_t length );
-void *Mod_StudioSplitAnims( model_t *mod, const byte *file, size_t length );
+#define MOD_STUDIO_PIECES	32	// at most, for a model's meshes
+
+// how a model's file (without its pixels) is taken apart while it loads
+typedef struct
+{
+	int32_t	a0, a1;	// its animations, they stay on the stick (a0 == a1: none)
+	int32_t	m0, m1;	// its meshes, they go in pieces (m0 == m1: none)
+	int	numpieces;
+	int32_t	piece[MOD_STUDIO_PIECES + 1];	// where each one starts, then m1
+	size_t	block;	// the rest, in one piece
+} mod_studiosplit_t;
+
+qboolean Mod_StudioSplitPlan( const char *name, const studiohdr_t *hdr, size_t length, mod_studiosplit_t *plan );
+void *Mod_StudioSplit( model_t *mod, const byte *file, size_t length );
+int Mod_PSPStudioTextureCap( void );
 void Mod_StudioAnimsDetach( model_t *mod );
 void Mod_UseSequence( model_t *mod, int seq );
 void Mod_LoadAnims( void );

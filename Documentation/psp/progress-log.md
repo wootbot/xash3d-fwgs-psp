@@ -1345,3 +1345,14 @@ on the server with bots), `cmd follownext 0`, `cmd specmode 4` (first person). S
   pool for the imagelib), read back only when there's a block for the file (and for the image without P5
   room), the rest tried again every half second: 48 of 48 back right after the disconnect. c1a0 checked
   by the user after today's changes (lighting, brush models, effects).
+- 2026-11-27: studio meshes in pieces: a model's vertices, normals, meshes and triangle commands go into
+  blocks of up to 64 KB of their own (`Mod_StudioSplit`, with the animations' split); the block left is
+  the bones, sequences, body parts and textures (rmk_doc 520 KB -> 25 KB and two pieces, k_zombie 16 KB
+  and one). The first harness run caught the cut shifting rmk_doc's textures by 2 bytes (its triangle
+  commands end at 2): the cuts are multiples of 16 now. PC harness on the server's 19,679 models: 18,511
+  split, 11,982 with mesh pieces, every structure, mesh and animation value the same through the offsets.
+  A cold model with room for its data but not its textures loads them point sampled to 16x16 from the
+  file's pixels (no conversion buffer), its own are tried every 10 s (idle models may go, the world's
+  polygons not); not for remapped textures. `psp_mod_tinytest 1` forces it (own textures 10 s later),
+  `2` keeps them 16x16. `dis_hl` replay: no model waits, no errors, 37 models with mesh pieces, free heap
+  in the last two minutes 7.8-7.9 MB instead of 6.9-7.1.

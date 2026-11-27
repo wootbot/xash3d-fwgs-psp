@@ -372,6 +372,7 @@ extern ref_speeds_t		r_stats;
 extern ref_instance_t	RI;
 extern gl_globals_t	tr;
 extern qboolean	gu_inframe;
+int Mod_PSPStudioTextureCap( void ); // engine: a cold model loaded without room for its textures
 
 extern float		gldepthmin, gldepthmax;
 #define r_numEntities	(tr.draw_list->num_solid_entities + tr.draw_list->num_trans_entities)

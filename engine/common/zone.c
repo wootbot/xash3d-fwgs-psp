@@ -150,6 +150,39 @@ static const char *Mem_PoolName( poolhandle_t poolptr )
 	return "<unknown pool>";
 }
 
+#if XASH_PSP
+/*
+========================
+Mem_PSPOwner
+
+psp_heapmap owners: the pool and the line of a malloc block's data, NULL if it isn't
+one of the pools' (studio models' own pools, "^2<name>^7", are one: "studio models")
+========================
+*/
+const char *Mem_PSPOwner( const void *data, char *buf, size_t size )
+{
+	const memheader_t *mem = data;
+	const memheader_small_t *small = data;
+
+	if( mem->sentinel1 == MEMHEADER_SENTINEL_BIG && mem->filename )
+	{
+		const char *name = Mem_PoolName( mem->poolptr );
+		const char *file = Q_strrchr( mem->filename, '/' );
+
+		Q_snprintf( buf, size, "%s %s:%u", name[0] == '^' && name[1] == '2' ? "studio models" : name, file ? file + 1 : mem->filename, mem->fileline );
+		return buf;
+	}
+
+	if( small->sentinel1 == MEMHEADER_SENTINEL_SMALL )
+	{
+		Q_snprintf( buf, size, "%s (small)", Mem_PoolName( small->poolptr ));
+		return buf;
+	}
+
+	return NULL;
+}
+#endif
+
 static poolhandle_t Mem_PoolIndex( mempool_t *mempool )
 {
 	return (poolhandle_t)(mempool - poolchain) + 1;
@@ -784,6 +817,8 @@ void Mem_PSPForEachPool( void (*func)( const char *name, size_t realsize, qboole
 }
 #endif
 
+static const char *mem_listfilter; // memlist <KB> <name>: only the pools whose name has it
+
 static void Mem_PrintList( size_t minallocationsize )
 {
 	Mem_Check();
@@ -795,7 +830,7 @@ static void Mem_PrintList( size_t minallocationsize )
 		mempool_t *pool = &poolchain[i];
 		long changed_size = (long)pool->totalsize - (long)pool->lastchecksize;
 
-		if( !pool->filename )
+		if( !pool->filename || ( mem_listfilter && !Q_stristr( pool->name, mem_listfilter )))
 			continue;
 
 		if( pool->lastchecksize != 0 && changed_size != 0 )
@@ -843,8 +878,13 @@ void Mem_Stats_f( void )
 		Mem_PrintList( Q_atoi( Cmd_Argv( 1 )) * 1024 );
 		Mem_PrintStats();
 		break;
+	case 3:
+		mem_listfilter = Cmd_Argv( 2 );
+		Mem_PrintList( Q_atoi( Cmd_Argv( 1 )) * 1024 );
+		mem_listfilter = NULL;
+		break;
 	default:
-		Con_Printf( S_USAGE "memlist <all>\n" );
+		Con_Printf( S_USAGE "memlist [<min KB> [<pool name part>]]\n" );
 		break;
 	}
 }

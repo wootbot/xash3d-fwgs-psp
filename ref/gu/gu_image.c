@@ -27,6 +27,7 @@ qboolean PSP_IsVolatile( const void *ptr );
 size_t PSP_HeapFree( void );
 qboolean PSP_HeapHasBlock( size_t size );
 qboolean PSP_VolatileHasRoom( size_t size, size_t reserve );
+struct rgbdata_s *Image_PSPCopyKept( const struct rgbdata_s *in ); // engine/common/imagelib/img_main.c
 
 static void *GL_TempAlloc( size_t size )
 {
@@ -2205,7 +2206,11 @@ static void GL_ProcessImage( gl_texture_t *tex, rgbdata_t *pic )
 		}
 
 		if( !FBitSet( tex->flags, TF_IMG_UPLOADED ) && FBitSet( tex->flags, TF_KEEP_SOURCE ))
+#if XASH_PSP
+			tex->original = Image_PSPCopyKept( pic ); // kept: in the heap, not P5 RAM
+#else
 			tex->original = gEngfuncs.FS_CopyImage( pic );
+#endif
 
 		// indexed images are kept indexed and uploaded as 8-bit CLUT textures
 

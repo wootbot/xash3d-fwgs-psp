@@ -753,17 +753,105 @@ static qboolean PSP_HeapWalk( heapmap_t *m, byte *start, byte *top )
 	return p == top;
 }
 
+const char *Mem_PSPOwner( const void *data, char *buf, size_t size ); // engine/common/zone.c
+
+#define HEAPOWN_MAX	48
+
+typedef struct
+{
+	char	name[80];
+	uint	count, bytes;
+} heapowner_t;
+
+/*
+the blocks in use of 4 KB or more next to a free one of 32 KB or more (what keeps the
+free ones apart), by owner: a pool and the line that allocated it, or a malloc
+(the renderer's own: polygon chunks, mesh copies...) by size
+*/
+static int PSP_HeapOwners( byte *start, byte *top, heapowner_t *own )
+{
+	uint prevsize = 0;
+	qboolean prevfree = false;
+	int num = 0;
+
+	for( byte *p = start; p < top; )
+	{
+		const uint size = ((uint *)p)[1] & ~3u;
+		const qboolean inuse = ( ((uint *)( p + size ))[1] & 1 ) != 0;
+		byte *next = p + size;
+
+		if( inuse && size >= 4096 )
+		{
+			qboolean nextfree = false;
+
+			if( next < top )
+			{
+				const uint nsize = ((uint *)next)[1] & ~3u;
+				nextfree = nsize >= 32768 && !( ((uint *)( next + nsize ))[1] & 1 );
+			}
+
+			if(( prevfree && prevsize >= 32768 ) || nextfree )
+			{
+				char buf[80];
+				const char *name = Mem_PSPOwner( p + 8, buf, sizeof( buf ));
+				int i;
+
+				if( !name )
+				{
+					Q_snprintf( buf, sizeof( buf ), "malloc %s", heapmap_names[PSP_HeapBucket( size )] );
+					name = buf;
+				}
+
+				for( i = 0; i < num && Q_strcmp( own[i].name, name ); i++ );
+				if( i == num && num < HEAPOWN_MAX )
+				{
+					Q_strncpy( own[num].name, name, sizeof( own[num].name ));
+					own[num].count = own[num].bytes = 0;
+					num++;
+				}
+				if( i < num )
+				{
+					own[i].count++;
+					own[i].bytes += size;
+				}
+			}
+		}
+
+		prevfree = !inuse;
+		prevsize = size;
+		p = next;
+	}
+
+	return num;
+}
+
+static int PSP_HeapOwnerCmp( const void *a, const void *b )
+{
+	const heapowner_t *x = a, *y = b;
+
+	return x->bytes < y->bytes ? 1 : x->bytes > y->bytes ? -1 : 0;
+}
+
 static void PSP_HeapMap_f( void )
 {
 	static heapmap_t m;
+	static heapowner_t own[HEAPOWN_MAX];
+	const qboolean owners = Cmd_Argc() > 1 && !Q_stricmp( Cmd_Argv( 1 ), "owners" );
 	byte *base = (byte *)__malloc_sbrk_base;
+	byte *start = NULL;
+	int numown = 0;
 
 	__malloc_lock( _REENT );
 	byte *top = (byte *)__malloc_av_[2]; // mallocr: top is bin_at( 0 )->fd
 	m.ok = false;
 	// the alignment correction mallocr did at the start isn't kept: the start that walks to top
 	for( int corr = 0; corr < 16 && !m.ok && base != (byte *)-1 && base && top > base; corr += 4 )
+	{
 		m.ok = PSP_HeapWalk( &m, base + corr, top );
+		start = base + corr;
+	}
+	if( m.ok && owners )
+		numown = PSP_HeapOwners( start, top, own );
 	__malloc_unlock( _REENT );
 
 	if( !m.ok )
@@ -793,12 +881,20 @@ static void PSP_HeapMap_f( void )
 		line[HEAPMAP_CELLS / 2] = 0;
 		Con_Printf( "  |%s| %u KB each\n", line, cellsize >> 10 );
 	}
+
+	if( !owners )
+		return;
+
+	qsort( own, numown, sizeof( own[0] ), PSP_HeapOwnerCmp );
+	Con_Printf( "  in use (>= 4 KB) next to free blocks of 32 KB or more, by owner:\n" );
+	for( int i = 0; i < numown; i++ )
+		Con_Printf( "  %6u KB %4u  %s\n", own[i].bytes >> 10, own[i].count, own[i].name );
 }
 
 void PSP_RegisterCommands( void )
 {
 	Cmd_AddCommand( "psp_meminfo", PSP_PrintMemInfo, "print free heap and kernel memory" );
-	Cmd_AddCommand( "psp_heapmap", PSP_HeapMap_f, "free and used heap blocks by size, a map of the heap" );
+	Cmd_AddCommand( "psp_heapmap", PSP_HeapMap_f, "free and used heap blocks by size, a map of the heap; owners: who keeps the free ones apart" );
 	PSP_NetRegisterCommands();
 	PSP_MeRegisterCommands();
 	PSP_MemGraphInit();

@@ -111,6 +111,7 @@ GNU General Public License for more details.
 #define MODEL_COLORED_LIGHTING	BIT( 4 )	// lightmaps stored as RGB
 
 #if XASH_PSP
+#define MODEL_STUDIO_TINY		BIT( 26 )	// a studio model drawn with 16x16 textures until there's room for its own (Mod_LoadCold)
 #define MODEL_SPRITE_COLD		BIT( 27 )	// a sprite whose frames' textures were freed for room (Mod_LoadCold)
 #endif
 #define MODEL_WORLD			BIT( 29 )	// it's a worldmodel

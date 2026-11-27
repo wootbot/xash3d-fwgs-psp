@@ -143,7 +143,14 @@ void Image_Setup( void )
 void Image_Init( void )
 {
 	// init pools
+#if XASH_PSP
+	// its buffers live while an image loads: in P5 RAM, out of the heap (late in a big map
+	// the heap is in pieces, a rejoin had no 256 KB block for a sky side, the menu none
+	// for its 268-535 KB pictures). The heap when P5 RAM has no room
+	host.imagepool = Mem_AllocPoolExt( "ImageLib Pool", MEM_VOLATILE );
+#else
 	host.imagepool = Mem_AllocPool( "ImageLib Pool" );
+#endif
 
 	// install image formats (can be re-install later by Image_Setup)
 	switch( host.type )
