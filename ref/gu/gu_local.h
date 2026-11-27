@@ -802,6 +802,9 @@ typedef struct
 } gurender_t;
 
 void GU_ListStats_f( void );
+void GU_MemInfo_f( void );
+void R_SurfMemInfo( void );
+void R_StudioGEMemInfo( void );
 
 extern glconfig_t	glConfig;
 extern glstate_t	glState;

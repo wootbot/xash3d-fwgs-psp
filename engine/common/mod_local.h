@@ -309,6 +309,10 @@ void Mod_AnimsInfo_f( void );
 void Mod_LoadSpriteModel( model_t *mod, void *buffer, size_t buffersize, qboolean *loaded );
 void Mod_SpriteLoadTextures( model_t *mod, const void *buffer );
 void Mod_SpriteUnloadTextures( void *data );
+#if XASH_PSP
+void Mod_SpriteReloadTextures( model_t *mod, const void *buffer );
+qboolean Mod_SpriteReload( model_t *mod, void *buffer, size_t buffersize );
+#endif
 
 #endif
 #endif//MOD_LOCAL_H

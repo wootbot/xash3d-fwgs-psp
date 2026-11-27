@@ -658,9 +658,147 @@ void PSP_PrintMemInfo( void )
 	Con_Printf( "battery: %d%%, %d mV, %s\n", scePowerGetBatteryLifePercent(), scePowerGetBatteryVolt(), scePowerIsPowerOnline() ? "plugged in" : "not plugged in" );
 }
 
+/*
+===========
+PSP_HeapMap_f
+
+newlib's malloc (mallocr) from the inside: the free blocks by size, the blocks in use
+by size, the small ones that split big free spaces, and a map of the arena
+===========
+*/
+extern char *__malloc_sbrk_base;
+extern void *__malloc_av_[];
+void __malloc_lock( struct _reent * );
+void __malloc_unlock( struct _reent * );
+
+#define HEAPMAP_BUCKETS	9
+#define HEAPMAP_CELLS	128
+
+static const uint heapmap_limits[HEAPMAP_BUCKETS] = { 256, 1024, 4096, 16384, 65536, 131072, 262144, 524288, 0xffffffff };
+static const char *heapmap_names[HEAPMAP_BUCKETS] = { "<256", "<1K", "<4K", "<16K", "<64K", "<128K", "<256K", "<512K", ">=512K" };
+
+typedef struct
+{
+	uint count[2][HEAPMAP_BUCKETS];	// free, in use
+	uint bytes[2][HEAPMAP_BUCKETS];
+	uint pins, pinbytes;	// in-use runs under 4 KB between two free blocks of 32 KB or more
+	uint pinhist[HEAPMAP_BUCKETS];
+	uint cellfree[HEAPMAP_CELLS];
+	uint chunks, top, span;
+	qboolean ok;
+} heapmap_t;
+
+static int PSP_HeapBucket( uint size )
+{
+	int b = 0;
+
+	while( size >= heapmap_limits[b] )
+		b++;
+	return b;
+}
+
+// from the first chunk to the top one, false if the sizes don't lead there
+static qboolean PSP_HeapWalk( heapmap_t *m, byte *start, byte *top )
+{
+	byte *p = start;
+	uint lastfree = 0, run = 0;
+
+	memset( m, 0, sizeof( *m ));
+	m->span = top - start;
+	if( m->span == 0 || m->span > 64 * 1024 * 1024 )
+		return false;
+
+	while( p < top )
+	{
+		const uint size = ((uint *)p)[1] & ~3u;
+
+		if( size < 16 || ( size & 7 ) || p + size > top )
+			return false;
+
+		const qboolean inuse = ( ((uint *)( p + size ))[1] & 1 ) != 0;
+		const int b = PSP_HeapBucket( size );
+
+		m->count[inuse][b]++;
+		m->bytes[inuse][b] += size;
+		m->chunks++;
+
+		if( inuse )
+			run += size;
+		else
+		{
+			if( run && run < 4096 && lastfree >= 32768 && size >= 32768 )
+			{
+				m->pins++;
+				m->pinbytes += run;
+				m->pinhist[PSP_HeapBucket( run )]++;
+			}
+			run = 0;
+			lastfree = size;
+
+			// the free bytes per cell of the map
+			for( uint ofs = p - start, end = ofs + size; ofs < end; )
+			{
+				const uint cell = Q_min( (uint)(( uint64_t )ofs * HEAPMAP_CELLS / m->span ), HEAPMAP_CELLS - 1 );
+				const uint cellend = (uint)((( uint64_t )( cell + 1 ) * m->span + HEAPMAP_CELLS - 1 ) / HEAPMAP_CELLS );
+				const uint n = cellend > ofs ? Q_min( end, cellend ) - ofs : end - ofs;
+
+				m->cellfree[cell] += n;
+				ofs += n;
+			}
+		}
+		p += size;
+	}
+
+	m->top = ((uint *)top)[1] & ~3u;
+	return p == top;
+}
+
+static void PSP_HeapMap_f( void )
+{
+	static heapmap_t m;
+	byte *base = (byte *)__malloc_sbrk_base;
+
+	__malloc_lock( _REENT );
+	byte *top = (byte *)__malloc_av_[2]; // mallocr: top is bin_at( 0 )->fd
+	m.ok = false;
+	// the alignment correction mallocr did at the start isn't kept: the start that walks to top
+	for( int corr = 0; corr < 16 && !m.ok && base != (byte *)-1 && base && top > base; corr += 4 )
+		m.ok = PSP_HeapWalk( &m, base + corr, top );
+	__malloc_unlock( _REENT );
+
+	if( !m.ok )
+	{
+		Con_Printf( "heap map: can't walk the heap (base %p, top %p)\n", (void *)base, (void *)top );
+		return;
+	}
+
+	Con_Printf( "heap map: %u KB from %p, %u blocks, %u KB not touched yet (top)\n", m.span >> 10, (void *)base, m.chunks, m.top >> 10 );
+	Con_Printf( "  size      free: count      KB   in use: count      KB\n" );
+	for( int b = 0; b < HEAPMAP_BUCKETS; b++ )
+		Con_Printf( "  %-7s %12u %7u %14u %7u\n", heapmap_names[b], m.count[0][b], m.bytes[0][b] >> 10, m.count[1][b], m.bytes[1][b] >> 10 );
+	Con_Printf( "  pins (in use < 4 KB between free >= 32 KB): %u, %u KB: <256 %u, <1K %u, <4K %u\n", m.pins, m.pinbytes >> 10, m.pinhist[0], m.pinhist[1], m.pinhist[2] );
+
+	// a character per 1/128 of the arena: ' ' > 90 % free, '.' > 50 %, ':' > 10 %, '#' less
+	char line[HEAPMAP_CELLS / 2 + 1];
+	const uint cellsize = m.span / HEAPMAP_CELLS;
+
+	for( int half = 0; half < 2; half++ )
+	{
+		for( int i = 0; i < HEAPMAP_CELLS / 2; i++ )
+		{
+			const uint f = cellsize ? (uint)(( uint64_t )m.cellfree[half * HEAPMAP_CELLS / 2 + i] * 100 / cellsize ) : 0;
+
+			line[i] = f > 90 ? ' ' : f > 50 ? '.' : f > 10 ? ':' : '#';
+		}
+		line[HEAPMAP_CELLS / 2] = 0;
+		Con_Printf( "  |%s| %u KB each\n", line, cellsize >> 10 );
+	}
+}
+
 void PSP_RegisterCommands( void )
 {
 	Cmd_AddCommand( "psp_meminfo", PSP_PrintMemInfo, "print free heap and kernel memory" );
+	Cmd_AddCommand( "psp_heapmap", PSP_HeapMap_f, "free and used heap blocks by size, a map of the heap" );
 	PSP_NetRegisterCommands();
 	PSP_MeRegisterCommands();
 	PSP_MemGraphInit();

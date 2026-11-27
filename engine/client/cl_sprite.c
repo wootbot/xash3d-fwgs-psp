@@ -22,6 +22,9 @@ static char  sprite_name[MAX_QPATH];
 static char  group_suffix[8];
 static uint  r_texFlags = 0;
 static int   sprite_version;
+#if XASH_PSP
+static qboolean sprite_reload; // Mod_SpriteReloadTextures: the frames are there, not their textures
+#endif
 
 /*
 ================
@@ -38,6 +41,11 @@ mspriteframe_t *R_GetSpriteFrame( const model_t *pModel, int frame, float yaw )
 	if( !pModel )
 		return NULL;
 
+#if XASH_PSP
+	// every draw of it asks for its frames (beams, TriAPI too): a cold one gets them read
+	// again, it has texture 0 until then
+	Mod_Use( (model_t *)pModel );
+#endif
 	psprite = pModel->cache.data;
 
 	if( frame < 0 )
@@ -184,6 +192,15 @@ static const byte *Mod_SpriteLoadFrame( model_t *mod, const void *pin, mspritefr
 		}
 	}
 
+#if XASH_PSP
+	if( sprite_reload )
+	{
+		if( *ppframe )
+			(*ppframe)->gl_texturenum = gl_texturenum;
+		return (const byte *)pin + sizeof( dspriteframe_t ) + pinframe.width * pinframe.height * bytes;
+	}
+#endif
+
 	// setup frame description
 	pspriteframe = Mem_Malloc( mod->mempool, sizeof( mspriteframe_t ));
 	pspriteframe->width = pinframe.width;
@@ -206,6 +223,20 @@ static const byte *Mod_SpriteLoadGroup( model_t *mod, const void *pin, mspritefr
 	float      *poutintervals;
 	int         groupsize, numframes = pingroup->numframes;
 	const void *ptemp;
+
+#if XASH_PSP
+	if( sprite_reload )
+	{
+		pspritegroup = (mspritegroup_t *)*ppframe;
+		ptemp = (const dspriteinterval_t *)( pingroup + 1 ) + numframes;
+		for( int i = 0; i < numframes; i++ )
+		{
+			mspriteframe_t *none = NULL;
+			ptemp = Mod_SpriteLoadFrame( mod, ptemp, pspritegroup && i < pspritegroup->numframes ? &pspritegroup->frames[i] : &none, framenum * 10 + i );
+		}
+		return ptemp;
+	}
+#endif
 
 	groupsize = sizeof( mspritegroup_t ) + ( numframes - 1 ) * sizeof( pspritegroup->frames[0] );
 	pspritegroup = Mem_Calloc( mod->mempool, groupsize );
@@ -337,6 +368,7 @@ void Mod_SpriteUnloadTextures( void *data )
 		if( psprite->frames[i].type == SPR_SINGLE )
 		{
 			ref.dllFuncs.GL_FreeTexture( psprite->frames[i].frameptr->gl_texturenum );
+			psprite->frames[i].frameptr->gl_texturenum = 0; // a cold sprite on the PSP keeps its frames
 		}
 		else
 		{
@@ -345,8 +377,27 @@ void Mod_SpriteUnloadTextures( void *data )
 			for( int j = 0; j < pspritegroup->numframes; j++ )
 			{
 				if( pspritegroup->frames[j] )
+				{
 					ref.dllFuncs.GL_FreeTexture( pspritegroup->frames[j]->gl_texturenum );
+					pspritegroup->frames[j]->gl_texturenum = 0;
+				}
 			}
 		}
 	}
 }
+
+#if XASH_PSP
+/*
+====================
+Mod_SpriteReloadTextures
+
+a cold sprite's file was read again: its frames get their textures back
+====================
+*/
+void Mod_SpriteReloadTextures( model_t *mod, const void *buffer )
+{
+	sprite_reload = true;
+	Mod_SpriteLoadTextures( mod, buffer );
+	sprite_reload = false;
+}
+#endif

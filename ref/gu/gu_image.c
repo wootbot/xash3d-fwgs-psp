@@ -42,6 +42,9 @@ static void GL_TempFree( void *p )
 #define TEXTURES_HASH_SIZE	(MAX_TEXTURES >> 2)
 
 static gl_texture_t	gl_textures[MAX_TEXTURES];
+#if XASH_PSP
+static byte		gl_evicted[MAX_TEXTURES];	// GL_PSPEvictTexture: data given back, the slot kept
+#endif
 static gl_texture_t*	gl_texturesHashTable[TEXTURES_HASH_SIZE];
 static uint		gl_numTextures;
 static uint		gl_freeTexture;	// no free slot below this one (GL_AllocTexture)
@@ -2294,6 +2297,11 @@ static gl_texture_t *GL_AllocTexture( const char *name, texFlags_t flags )
 	// copy initial params
 	Q_strncpy( tex->name, name, sizeof( tex->name ));
 	tex->flags = flags;
+#if XASH_PSP
+	// the client's sprites (HUD) are drawn 1:1 or bigger: no mip levels (a quarter of their memory)
+	if( !Q_strncmp( name, "#HUD/", 5 ))
+		SetBits( tex->flags, TF_NOMIPMAP );
+#endif
 	tex->depth = 1;
 
 	// add to hash table
@@ -2362,6 +2370,9 @@ static void GL_DeleteTexture( gl_texture_t *tex )
 			free( tex->dstTexture );
 	}
 	gl_freeTexture = Q_min( gl_freeTexture, (uint)( tex - gl_textures ));
+#if XASH_PSP
+	gl_evicted[tex - gl_textures] = 0;
+#endif
 	memset( tex, 0, sizeof( *tex ));
 }
 
@@ -2987,6 +2998,7 @@ void R_InitImages( void )
 
 	gEngfuncs.Cmd_AddCommand( "texturelist", R_TextureList_f, "display loaded textures list" );
 	gEngfuncs.Cmd_AddCommand( "gu_dumptexture", R_DumpTexture_f, "save a texture as decoded from GU memory (debugging)" );
+	gEngfuncs.Cmd_AddCommand( "gu_meminfo", GU_MemInfo_f, "the renderer's memory: textures by kind, world polygons, meshes" );
 }
 
 /*
@@ -3138,3 +3150,208 @@ void R_ShowTextures( void )
 
 	gEngfuncs.CL_DrawCenterPrint();
 }
+
+/*
+=================
+GU_MemInfo_f
+
+the renderer's memory: the textures by kind (RAM, VRAM), the world polygons, the
+GE copies of the meshes
+=================
+*/
+void GU_MemInfo_f( void )
+{
+	enum { K_WORLD, K_LIGHTMAP, K_MODEL, K_ATLAS, K_SPRITE, K_HUD, K_OTHER, K_NUM };
+	static const char *kinds[K_NUM] = { "world", "lightmaps", "models", "model atlases", "sprites", "HUD sprites", "other" };
+	uint count[K_NUM] = { 0 }, ram[K_NUM] = { 0 }, vram[K_NUM] = { 0 }, mipkb[K_NUM] = { 0 };
+	int top[K_NUM][4]; // the biggest in RAM of each kind
+
+	memset( top, 0, sizeof( top ));
+
+	for( int i = 1; i < gl_numTextures; i++ )
+	{
+		const gl_texture_t *tex = &gl_textures[i];
+		const size_t len = Q_strlen( tex->name );
+		int k;
+
+		if( !tex->name[0] || !tex->dstTexture )
+			continue;
+
+		if( !Q_strncmp( tex->name, "#maps/", 6 ))
+			k = K_WORLD;
+		else if( IsLightMap( tex ))
+			k = K_LIGHTMAP;
+		else if( len > 4 && !Q_stricmp( tex->name + len - 4, ".mdl" ))
+			k = K_MODEL;
+		else if( tex->stride == 0 && Q_strstr( tex->name, "atlas" ))
+			k = K_ATLAS;
+		else if( !Q_strncmp( tex->name, "#HUD/", 5 ))
+			k = K_HUD;
+		else if( Q_strstr( tex->name, ".spr" ))
+			k = K_SPRITE;
+		else k = K_OTHER;
+
+		count[k]++;
+		if( tex->stride )
+			continue; // a part of an atlas page: the page has the memory
+
+		const size_t base = GL_CalcTextureSize( tex->format, tex->width, tex->height, NULL );
+		if( tex->size > base )
+			mipkb[k] += tex->size - base;
+
+		if( FBitSet( tex->flags, TF_IMG_INVRAM ))
+			vram[k] += tex->size;
+		else
+		{
+			ram[k] += tex->size;
+			for( int j = 0; j < 4; j++ )
+			{
+				if( top[k][j] && gl_textures[top[k][j]].size >= tex->size )
+					continue;
+				memmove( &top[k][j + 1], &top[k][j], sizeof( int ) * ( 3 - j ));
+				top[k][j] = i;
+				break;
+			}
+		}
+
+		if( tex->dstPalette && tex->dstPalette != gl_palette_332 )
+		{
+			if( vchkptr( tex->dstPalette ))
+				vram[k] += PALETTE_SIZE;
+			else ram[k] += PALETTE_SIZE;
+		}
+	}
+
+	gEngfuncs.Con_Printf( "textures:      count   RAM KB  VRAM KB  mips KB\n" );
+	for( int k = 0; k < K_NUM; k++ )
+	{
+		gEngfuncs.Con_Printf( "  %-13s %5u %8u %8u %8u\n", kinds[k], count[k], ram[k] >> 10, vram[k] >> 10, mipkb[k] >> 10 );
+		for( int j = 0; j < 4 && top[k][j]; j++ )
+			gEngfuncs.Con_Printf( "      %s %dx%d %u KB\n", gl_textures[top[k][j]].name, gl_textures[top[k][j]].width, gl_textures[top[k][j]].height, (uint)( gl_textures[top[k][j]].size >> 10 ));
+	}
+	R_SurfMemInfo();
+	R_StudioGEMemInfo();
+
+	// gu_meminfo groups: the sprites and the other textures in RAM, by file
+	if( gEngfuncs.Cmd_Argc() < 2 )
+		return;
+
+	static struct { char name[64]; uint bytes, count; } groups[256];
+	int numgroups = 0;
+
+	for( int i = 1; i < gl_numTextures; i++ )
+	{
+		const gl_texture_t *tex = &gl_textures[i];
+		char key[64];
+		char *cut;
+		int g;
+
+		if( !tex->name[0] || !tex->dstTexture || tex->stride || FBitSet( tex->flags, TF_IMG_INVRAM ) || IsLightMap( tex )
+			|| !Q_strncmp( tex->name, "#maps/", 6 ) || Q_strstr( tex->name, ".mdl" ) || Q_strstr( tex->name, "#atlas/" ))
+			continue;
+
+		Q_strncpy( key, tex->name, sizeof( key ));
+		if(( cut = Q_strstr( key, "(frame" )))
+			*cut = 0;
+		else if( !Q_strncmp( key, "resource/", 9 ) && ( cut = Q_strrchr( key, '/' )))
+			Q_strncpy( cut, "/*", sizeof( key ) - ( cut - key ));
+
+		for( g = 0; g < numgroups && Q_strcmp( groups[g].name, key ); g++ );
+		if( g == numgroups )
+		{
+			if( numgroups == ARRAYSIZE( groups ))
+				continue;
+			Q_strncpy( groups[numgroups].name, key, sizeof( groups[0].name ));
+			groups[numgroups].bytes = groups[numgroups].count = 0;
+			numgroups++;
+		}
+		groups[g].bytes += tex->size + ( tex->dstPalette && tex->dstPalette != gl_palette_332 && !vchkptr( tex->dstPalette ) ? PALETTE_SIZE : 0 );
+		groups[g].count++;
+	}
+
+	gEngfuncs.Con_Printf( "sprites and other textures in RAM, the biggest of %d files:\n", numgroups );
+	for( int n = 0; n < 24 && numgroups; n++ )
+	{
+		int best = 0;
+
+		for( int g = 1; g < numgroups; g++ )
+			if( groups[g].bytes > groups[best].bytes ) best = g;
+		if( !groups[best].bytes )
+			break;
+		gEngfuncs.Con_Printf( "  %5u KB %3u  %s\n", groups[best].bytes >> 10, groups[best].count, groups[best].name );
+		groups[best].bytes = 0;
+	}
+}
+
+#if XASH_PSP
+/*
+=================
+GL_PSPEvictTexture / GL_PSPRestoreTexture
+
+an image loaded from a file gives back its memory and keeps its slot (the menu's
+pictures while a game runs: ~730 KB on dis_hl), and is read from the file again
+into the same slot. Binding it in between draws the default texture
+=================
+*/
+
+size_t GL_PSPEvictTexture( int texnum )
+{
+	gl_texture_t *tex;
+	size_t size;
+
+	if( texnum <= 0 || texnum >= gl_numTextures || gl_evicted[texnum] )
+		return 0;
+
+	tex = &gl_textures[texnum];
+	if( !tex->name[0] || tex->name[0] == '#' || tex->name[0] == '*' || !tex->dstTexture || tex->stride || tex->original || IsLightMap( tex ))
+		return 0;
+
+	R_WaitFrame(); // the GE may still be reading it
+	GL_MeFinish( tex );
+
+	size = tex->size + ( tex->dstPalette && tex->dstPalette != gl_palette_332 ? PALETTE_SIZE : 0 );
+	if( FBitSet( tex->flags, TF_IMG_INVRAM ))
+		vfree( tex->dstTexture );
+	else free( tex->dstTexture );
+	GL_FreePalette( tex );
+	tex->dstTexture = NULL;
+	tex->size = 0;
+	ClearBits( tex->flags, TF_IMG_UPLOADED|TF_IMG_INVRAM|TF_IMG_SWIZZLED );
+	if( glState.currentTexture == texnum )
+		glState.currentTexture = -1;
+
+	gl_evicted[texnum] = 1;
+	return size;
+}
+
+qboolean GL_PSPRestoreTexture( int texnum, uint forceflags )
+{
+	gl_texture_t *tex;
+	rgbdata_t *pic;
+	qboolean ok;
+
+	if( texnum <= 0 || texnum >= gl_numTextures || !gl_evicted[texnum] )
+		return true;
+
+	tex = &gl_textures[texnum];
+	if( !tex->name[0] ) // freed meanwhile
+	{
+		gl_evicted[texnum] = 0;
+		return true;
+	}
+
+	gEngfuncs.Image_SetForceFlags( forceflags | IL_KEEP_8BIT | ( FBitSet( tex->flags, TF_NOFLIP_TGA ) ? IL_DONTFLIP_TGA : 0 ));
+	pic = gEngfuncs.FS_LoadImage( tex->name, NULL, 0 );
+	gEngfuncs.Image_ClearForceFlags();
+	if( !pic )
+		return false;
+
+	GL_ProcessImage( tex, pic );
+	ok = GL_UploadTexture( tex, pic );
+	gEngfuncs.FS_FreeImage( pic );
+
+	if( ok )
+		gl_evicted[texnum] = 0;
+	return ok;
+}
+#endif

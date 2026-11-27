@@ -489,6 +489,101 @@ static void PIC_DrawGeneric( float x, float y, float width, float height, const 
 
 ===============================================================================
 */
+#if XASH_PSP
+/*
+=========
+UI_PSPImages
+
+the menu's pictures loaded from files (the background alone is 456 KB) give back
+their memory while a game runs without the menu, and are read again when it's up
+=========
+*/
+#define UI_PSP_IMAGES	256
+
+static struct
+{
+	int	tex;
+	char	name[64];
+} ui_images[UI_PSP_IMAGES];
+static int	ui_numimages;
+static qboolean	ui_evicted;
+static double	ui_needed;	// when the menu was last needed
+
+// in ref/gu (its exports.txt): data given back, the slot kept
+static size_t (*pfnEvictTexture)( int texnum );
+static qboolean (*pfnRestoreTexture)( int texnum, uint forceflags );
+
+static void UI_PSPAddImage( int tex )
+{
+	int i;
+
+	for( i = 0; i < ui_numimages; i++ )
+	{
+		if( ui_images[i].tex == tex )
+			break;
+	}
+
+	if( i == ui_numimages )
+	{
+		if( ui_numimages == UI_PSP_IMAGES )
+			return;
+		ui_numimages++;
+	}
+
+	ui_images[i].tex = tex;
+	Q_strncpy( ui_images[i].name, ref.dllFuncs.GL_TextureName( tex ), sizeof( ui_images[i].name ));
+}
+
+void UI_PSPImages( void )
+{
+	const qboolean needed = cls.state != ca_active || cls.key_dest == key_menu || UI_IsVisible( );
+	size_t bytes = 0;
+	int count = 0;
+
+	if( !pfnEvictTexture || !pfnRestoreTexture )
+	{
+		if( !ref.hInstance )
+			return;
+		pfnEvictTexture = (void *)COM_GetProcAddress( ref.hInstance, "GL_PSPEvictTexture" );
+		pfnRestoreTexture = (void *)COM_GetProcAddress( ref.hInstance, "GL_PSPRestoreTexture" );
+		if( !pfnEvictTexture || !pfnRestoreTexture )
+			return;
+	}
+
+	if( needed )
+		ui_needed = host.realtime;
+
+	if( needed && ui_evicted )
+	{
+		ui_evicted = false;
+		for( int i = 0; i < ui_numimages; i++ )
+		{
+			// freed by the menu meanwhile (the slot may be another texture's now)
+			if( Q_strcmp( ref.dllFuncs.GL_TextureName( ui_images[i].tex ), ui_images[i].name ))
+				continue;
+			if( pfnRestoreTexture( ui_images[i].tex, IL_LOAD_DECAL ))
+				count++;
+		}
+		Con_Reportf( "menu images: %d read again\n", count );
+	}
+	else if( !needed && !ui_evicted && host.realtime - ui_needed > 3.0 )
+	{
+		ui_evicted = true;
+		for( int i = 0; i < ui_numimages; i++ )
+		{
+			const size_t size = !Q_strcmp( ref.dllFuncs.GL_TextureName( ui_images[i].tex ), ui_images[i].name ) ? pfnEvictTexture( ui_images[i].tex ) : 0;
+
+			if( size )
+			{
+				bytes += size;
+				count++;
+			}
+		}
+		Con_Reportf( "menu images: %d given back while the game runs, %s\n", count, Q_memprint( bytes ));
+	}
+}
+#endif
+
 /*
 =========
 pfnPIC_Load
@@ -511,6 +606,11 @@ static HIMAGE GAME_EXPORT pfnPIC_Load( const char *szPicName, const byte *image_
 	Image_SetForceFlags( IL_LOAD_DECAL ); // allow decal images for menu
 	tx = ref.dllFuncs.GL_LoadTexture( szPicName, image_buf, image_size, flags );
 	Image_ClearForceFlags();
+
+#if XASH_PSP
+	if( tx && !image_buf )
+		UI_PSPAddImage( tx );
+#endif
 
 	return tx;
 }

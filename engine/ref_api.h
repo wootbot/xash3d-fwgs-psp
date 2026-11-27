@@ -110,6 +110,9 @@ GNU General Public License for more details.
 #define MODEL_TRANSPARENT		BIT( 3 )	// have transparent surfaces
 #define MODEL_COLORED_LIGHTING	BIT( 4 )	// lightmaps stored as RGB
 
+#if XASH_PSP
+#define MODEL_SPRITE_COLD		BIT( 27 )	// a sprite whose frames' textures were freed for room (Mod_LoadCold)
+#endif
 #define MODEL_WORLD			BIT( 29 )	// it's a worldmodel
 #define MODEL_CLIENT		BIT( 30 )	// client sprite
 

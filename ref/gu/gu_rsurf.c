@@ -6113,3 +6113,26 @@ void GL_BuildLightmaps( void )
 		gEngfuncs.drawFuncs->GL_BuildLightmaps( );
 	}
 }
+
+/*
+=================
+R_SurfMemInfo
+
+gu_meminfo: the world's memory in the renderer
+=================
+*/
+void R_SurfMemInfo( void )
+{
+	const model_t *world = WORLDMODEL;
+
+	gEngfuncs.Con_Printf( "world polygons: %d chunks of %d KB (%d KB), the first %d kept\n", lp.numchunks, LP_CHUNK >> 10, lp.numchunks * ( LP_CHUNK >> 10 ), LP_KEEP );
+	if( ws_alloc && world )
+		gEngfuncs.Con_Printf( "world surfaces: %d KB\n", (int)((( sizeof( gu_wsurf_t ) + sizeof( uint16_t )) * world->numsurfaces ) >> 10 ));
+	if( bs_alloc )
+		gEngfuncs.Con_Printf( "brush model surfaces: %d KB\n", (int)(( sizeof( gu_bsurf_t ) * bs_numsurfs ) >> 10 ));
+	if( wn_alloc && world )
+		gEngfuncs.Con_Printf( "world nodes: %d KB\n", (int)(( sizeof( gu_wnode_t ) * wn_maxnodes + sizeof( uint16_t ) * ( wn_maxmarks + world->numleafs + 1 + wn_maxnodes )) >> 10 ));
+	if( world )
+		gEngfuncs.Con_Printf( "world: %d surfaces, %d nodes, %d leafs, %d texinfo, %d marksurfaces, %d vertexes, %d edges, %d surfedges\n",
+			world->numsurfaces, world->numnodes, world->numleafs, world->numtexinfo, world->nummarksurfaces, world->numvertexes, world->numedges, world->numsurfedges );
+}

@@ -4036,6 +4036,7 @@ void Host_ClientFrame( void )
 	// update the screen
 #if XASH_PSP
 	Mod_LoadCold();
+	UI_PSPImages();
 #endif
 	SCR_UpdateScreen ();
 

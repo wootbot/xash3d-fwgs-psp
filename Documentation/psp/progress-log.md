@@ -1273,3 +1273,42 @@ on the server with bots), `cmd follownext 0`, `cmd specmode 4` (first person). S
 - 2026-11-27: cold models are drawn as a flat-coloured box of their bounds (`CL_DrawPlaceholders`) instead
   of nothing. A screenshot during the replay ran the heap out (382 KB buffer, Host_Error): don't take
   screenshots on `dis_hl`. The boxes weren't seen on screen yet.
+- 2026-11-27: the animation split rebased the textures' `index` too, a texture number by then: models
+  drew with and, going cold, freed a lightmap's, a sprite's or another model's slot (blood sprites as red
+  squares on the default texture, ~7000 binds of freed textures in a replay, the PSP powered off once).
+  Fixed; a studio model now frees only slots that still hold its own textures, a bind of a freed texture
+  is reported once per caller with its address. The boxes show (shells, trees, pickups).
+- 2026-11-27: the 288 KB texture conversion block for a cold model is sized by its largest texture (4
+  bytes a pixel + 32 KB): `dis_hl` waits 166 -> 115, shells and batteries load. A scratch block held in
+  the heap and freed before each load didn't help (the model's data took the hole, it couldn't be taken
+  again); 3 bytes a pixel in the heap when the conversion is in P5 didn't either: the models still
+  waiting have 512x512 and 400x400 textures. Without a recoverable load (an allocation failing in a model
+  load is a Host_Error) the checks can't get much further.
+- 2026-11-27: `psp_heapmap` (newlib's blocks by size, small ones between big free blocks, a map) and
+  `gu_meminfo [groups]`. Near the blue key on `dis_hl`: 3.5-5.7 MB free in pieces of 16-256 KB between
+  medium blocks in use (model data, textures, mesh copies, sounds), almost no small ones splitting them:
+  a custom allocator wouldn't help, less memory would. The map pool is 11.5 MB (surfaces 36,325 x 132 B
+  = 4.8 MB, nodes 1 MB, texinfo 0.8 MB, edges/surfedges/vertexes 1.9 MB that the polygons on demand
+  need), the entity text is already only worldspawn (290 bytes). In the renderer: sprites 2.3 MB RAM (518
+  frames, effects 70-165 KB each, HUD sheets 85 KB), menu pictures 0.73 MB, world polygons 1.5-2.8 MB in
+  128 KB chunks, its surface copy 1.2 MB, lightmaps 1 MB, sky 384 KB. The menu's pictures loaded from
+  files (48, 781 KB) now give back their data 3 s into a game without the menu and are read again when
+  it's up (`GL_PSPEvictTexture`/`GL_PSPRestoreTexture`): largest free block late in the replay 1.1 MB
+  instead of ~0.23, waits 111.
+- 2026-11-27: HUD sprites (the client's, `#HUD/`) without mip levels: drawn 1:1 or bigger, the mips were a
+  quarter of their memory (384 KB of them in the replay). Idle effect sprites give back their textures
+  for room like studio models (`Mod_SpriteChill`): the frames stay (the client library and the temp
+  entities read their sizes), the textures are read again in the background (`Mod_LoadCold`) the next
+  time the sprite is drawn, it isn't drawn until then. PC harness on the server's 2114 sprites: load,
+  free, reload give the same frames and texture names, nothing allocated again. `dis_hl` replay: 63
+  sprites went cold (1.67 MB), 19 were read again (into the VRAM the cold ones freed), sprites in RAM 0
+  instead of 2.1 MB, no missing effects seen. Free heap in the last 4 minutes 5.7-7.5 MB instead of
+  3.8-6.0, but the same models wait: rmk_trooper_vulgar and riverlamp need a 288 KB block for their
+  textures (512x512), 7.5 MB free and no such block.
+- 2026-11-27: the heap block a cold model needs besides its data is sized by what the renderer keeps of its
+  largest texture when the conversions are in P5 RAM (power of two, `gu_texture_maxsize`, the 128 KB budget
+  of `R_StudioLimitTextures` on maps with a smaller `gu_texture_mapsize`, 8 bits with mips; remapped
+  textures at their file size), not by the file's texture: rmk_trooper_vulgar 288 -> 38 KB, riverlamp and
+  rmk_medic 288 -> 54 KB (dis_hl keeps their 512x512 textures at 64-128). `dis_hl` replay: no model waits
+  at all (5 that ended and 2 that never loaded before), no texture out of memory, free heap 5.2-5.7 MB at
+  the end.

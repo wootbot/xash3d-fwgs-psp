@@ -1103,7 +1103,7 @@ qboolean CL_AddVisibleEntity( cl_entity_t *ent, int entityType )
 #if XASH_PSP
 	if( !Mod_Use( ent->model ))
 	{
-		if( draw_player )
+		if( draw_player && ent->model->type == mod_studio )
 			CL_AddPlaceholder( ent );
 		return false;
 	}

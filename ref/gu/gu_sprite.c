@@ -461,6 +461,10 @@ void R_DrawSpriteModel( cl_entity_t *e )
 		lerp = R_GetSpriteFrameInterpolant( e, &oldframe, &frame );
 	else frame = oldframe = gEngfuncs.R_GetSpriteFrame( model, e->curstate.frame, e->angles[YAW] );
 
+	// cold: its textures are being read again (Mod_LoadCold)
+	if( !frame || !oldframe || !frame->gl_texturenum || !oldframe->gl_texturenum )
+		return;
+
 	int type = psprite->type;
 
 	// automatically roll parallel sprites if requested

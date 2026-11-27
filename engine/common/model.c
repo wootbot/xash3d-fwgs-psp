@@ -529,8 +529,13 @@ static model_t *mod_requests[MOD_REQUESTS];
 static int mod_numrequests;
 static size_t mod_reserve;	// != 0: a map is loading, this much is needed besides the models
 
+// sprites use these fields the same way. A cold one keeps its frames (sizes, the client
+// library reads them), only their textures are freed: the map's effects (explosions,
+// splashes, portals) take 2 MB, most of them aren't on screen for minutes
 static qboolean Mod_IsCold( const model_t *mod )
 {
+	if( mod->type == mod_sprite )
+		return FBitSet( mod->flags, MODEL_SPRITE_COLD ) && mod->cache.data;
 	return mod->type == mod_studio && !mod->cache.data && mod->mempool;
 }
 
@@ -795,6 +800,26 @@ static void Mod_Chill( model_t *mod )
 	mod->numtextures = 0;
 }
 
+static void Mod_SpriteChill( model_t *mod )
+{
+	PSP_MeWait();
+	const size_t before = PSP_HeapFree();
+	Mod_SpriteUnloadTextures( mod->cache.data ); // waits for the GE
+	SetBits( mod->flags, MODEL_SPRITE_COLD );
+	const size_t after = PSP_HeapFree();
+	const size_t freed = after > before ? after - before : 0;
+
+	if( freed > 0 )
+		mod->numvertexes = Q_max( mod->numvertexes, (int)(( freed + freed / 8 + 16 * 1024 ) >> 10 ));
+	Con_Reportf( "%s is cold, %s freed\n", mod->name, Q_memprint( freed ));
+}
+
+// the HUD's (the client library's) stay
+static qboolean Mod_SpriteCanChill( const model_t *mod )
+{
+	return mod->type == mod_sprite && mod->cache.data && !FBitSet( mod->flags, MODEL_CLIENT|MODEL_SPRITE_COLD );
+}
+
 // frees the model that wasn't used for the longest time, false if none is idle
 static qboolean Mod_ChillOldest( void )
 {
@@ -806,7 +831,9 @@ static qboolean Mod_ChillOldest( void )
 		model_t *mod = Mod_Known( i );
 
 		// the ones with remapped textures are players
-		if( mod->type != mod_studio || !mod->cache.data || mod->numtextures || mod->numleafs > idle || !Q_strnicmp( mod->name, "models/player", 13 ))
+		if( !Mod_SpriteCanChill( mod ) && ( mod->type != mod_studio || !mod->cache.data || mod->numtextures || !Q_strnicmp( mod->name, "models/player", 13 )))
+			continue;
+		if( mod->numleafs > idle )
 			continue;
 		if( !oldest || mod->numleafs < oldest->numleafs )
 			oldest = mod;
@@ -815,7 +842,9 @@ static qboolean Mod_ChillOldest( void )
 	if( !oldest )
 		return false;
 
-	Mod_Chill( oldest );
+	if( oldest->type == mod_sprite )
+		Mod_SpriteChill( oldest );
+	else Mod_Chill( oldest );
 	return true;
 }
 
@@ -893,12 +922,118 @@ qboolean Mod_MakeRoomFor( size_t size )
 	return ok;
 }
 
+static int Mod_Pow2Ceil( int x )
+{
+	int p = 1;
+
+	while( p < x )
+		p <<= 1;
+	return p;
+}
+
+// the largest texture's pixels (in the file or its T.mdl), 0 if that's not known.
+// *kept: the most the renderer keeps of one in the heap, bytes: gu_texture_maxsize, and
+// R_StudioLimitTextures' budget on maps that have a smaller gu_texture_mapsize, a power of
+// two, 8 bits with mips; the remapped ones (players' colors) keep their pixels too
+static size_t Mod_StudioLargestTexture( const studiohdr_t *hdr, fs_offset_t length, const byte *texfile, fs_offset_t texsize, size_t *kept )
+{
+	size_t largest = 0;
+
+	*kept = 0;
+
+	if( hdr->numtextures <= 0 && texfile && texsize >= (fs_offset_t)sizeof( *hdr ))
+	{
+		hdr = (const studiohdr_t *)texfile;
+		length = texsize;
+	}
+
+	if( hdr->numtextures <= 0 || hdr->numtextures > MAXSTUDIOSKINS || hdr->textureindex < (int)sizeof( *hdr )
+		|| (fs_offset_t)hdr->textureindex + hdr->numtextures * (fs_offset_t)sizeof( mstudiotexture_t ) > length )
+		return 0;
+
+	const mstudiotexture_t *ptexture = (const mstudiotexture_t *)((const byte *)hdr + hdr->textureindex );
+
+	for( int i = 0; i < hdr->numtextures; i++ )
+	{
+		if( ptexture[i].width <= 0 || ptexture[i].height <= 0 || ptexture[i].width > 4096 || ptexture[i].height > 4096 )
+			return 0;
+		largest = Q_max( largest, (size_t)ptexture[i].width * ptexture[i].height );
+	}
+
+	int limit = bound( 8, (int)Cvar_VariableValue( "gu_texture_maxsize" ), 512 );
+
+	if( Cvar_VariableValue( "gu_texture_mapsize" ) < 256.0f )
+	{
+		int size;
+
+		// as R_StudioLimitTextures
+		for( size = 256; size > 32; size >>= 1 )
+		{
+			int total = 0;
+
+			for( int i = 0; i < hdr->numtextures; i++ )
+				total += Q_min( ptexture[i].width, size ) * Q_min( ptexture[i].height, size ) * 4 / 3;
+			if( total <= 128 * 1024 )
+				break;
+		}
+		limit = Q_min( limit, size );
+	}
+
+	for( int i = 0; i < hdr->numtextures; i++ )
+	{
+		const size_t w = Q_min( Mod_Pow2Ceil( ptexture[i].width ), limit );
+		const size_t h = Q_min( Mod_Pow2Ceil( ptexture[i].height ), limit );
+		size_t bytes = w * h * 4 / 3 + 1024;
+
+		if( !Q_strnicmp( ptexture[i].name, "DM_Base", 7 ) || !Q_strnicmp( ptexture[i].name, "remap", 5 ))
+			bytes = Q_max( bytes, (size_t)ptexture[i].width * ptexture[i].height + 1024 );
+		*kept = Q_max( *kept, bytes );
+	}
+
+	return largest;
+}
+
+// a cold sprite's file: its frames' textures again
+static void Mod_SpriteWarmFrom( model_t *mod, byte *buf, fs_offset_t length )
+{
+	// what it freed going cold (with some to spare), the textures with their mips otherwise
+	const size_t cost = mod->numvertexes > 0 ? (size_t)mod->numvertexes * 1024 : (size_t)length + length / 2;
+	const size_t block = Q_min( cost, cost / Q_max( 1, mod->numframes ) + 4096 );
+
+	mod->numplanes = -1; // failed: not again
+	if( !Mod_MakeRoom( cost + MOD_MARGIN, block, 0 ))
+	{
+		Con_Reportf( "%s: no room for now, %s free, %s needed\n", mod->name, Q_memprint( PSP_HeapFree( )), Q_memprint( cost + MOD_MARGIN ));
+		mod->numplanes = host.realtime + MOD_RETRY_TIME + 1.0f;
+		return;
+	}
+
+	const size_t before = PSP_HeapFree();
+
+	if( !Mod_SpriteReload( mod, buf, length ))
+	{
+		Con_Printf( S_WARN "%s: the file isn't the sprite that was loaded\n", mod->name );
+		return;
+	}
+
+	const size_t after = PSP_HeapFree();
+	ClearBits( mod->flags, MODEL_SPRITE_COLD );
+	mod->numplanes = 0;
+	Con_Reportf( "%s took %s\n", mod->name, Q_memprint( before > after ? before - after : 0 ));
+}
+
 // the file is in buf (P5 RAM, the caller frees it): makes room for it and loads it.
 // texfile: its T.mdl when it has one and that's read already
 static void Mod_WarmFrom( model_t *mod, byte *buf, fs_offset_t length, byte *allocated, byte *texfile, fs_offset_t texsize )
 {
 	const studiohdr_t *hdr = (const studiohdr_t *)buf;
 	qboolean loaded = false;
+
+	if( mod->type == mod_sprite )
+	{
+		Mod_SpriteWarmFrom( mod, buf, length );
+		return;
+	}
 
 	// failed: not again
 	mod->numplanes = -1;
@@ -914,6 +1049,8 @@ static void Mod_WarmFrom( model_t *mod, byte *buf, fs_offset_t length, byte *all
 	// was loaded, what it took then
 	const size_t cost = mod->numvertexes > 0 ? (size_t)mod->numvertexes * 1024 : Mod_StudioCost( hdr, length ) - anims;
 	const size_t block = data + 4096;
+	size_t kept;
+	const size_t pixels = Mod_StudioLargestTexture( hdr, length, texfile, texsize, &kept );
 
 	// a block for the texture conversions too: when one fails here it's a Host_Error
 	// (Mod_LoadOutOfMemory), with 2.4 MB free in pieces of < 300 KB. Not in the same
@@ -924,17 +1061,26 @@ static void Mod_WarmFrom( model_t *mod, byte *buf, fs_offset_t length, byte *all
 	// the heap gets in pieces (dis_hl: 3-4 MB free, the largest 170-500 KB): when it has
 	// no block for the file's part, that one goes to P5 RAM if the biggest model file read
 	// so far still fits there besides it, and the heap needs room for the rest only
-	const qboolean images_p5 = PSP_VolatileHasRoom( MOD_CONVERT_BLOCK, 256 * 1024 ); // freed before the next file is read
+	//
+	// the conversions take 4 bytes a pixel of the largest texture (a shell or a battery waited
+	// a minute for 288 KB in one piece with 5 MB free). When they're in P5 RAM the heap needs
+	// a block for a texture's own copy (with the mips) and its swizzled one being made only:
+	// rmk_medic, riverlamp waited minutes for 288 KB with 3-6 MB free, the largest 190-230 KB.
+	// That one is sized by what the renderer keeps of the largest texture, not by its file's
+	// size (riverlamp's 512x512 are kept at 128x128 on dis_hl: ~22 KB, they waited for 288)
+	const size_t convert = pixels ? Q_min( (size_t)MOD_CONVERT_BLOCK, pixels * 4 + 32 * 1024 ) : MOD_CONVERT_BLOCK;
+	const qboolean images_p5 = PSP_VolatileHasRoom( convert, 256 * 1024 ); // freed before the next file is read
+	const size_t heapblock = images_p5 && pixels ? Q_min( convert, kept + 32 * 1024 ) : convert;
 	uint poolflags = 0;
 
-	if( !Mod_MakeRoom( cost + MOD_MARGIN, block, MOD_CONVERT_BLOCK ))
+	if( !Mod_MakeRoom( cost + MOD_MARGIN, block, heapblock ))
 	{
 		if( !PSP_VolatileHasRoom( block, Q_max( MOD_VOLATILE_RESERVE, mod_maxfile ))
-			|| !Mod_MakeRoom( Q_max( cost, data ) - data + MOD_MARGIN, MOD_CONVERT_BLOCK, 0 ))
+			|| !Mod_MakeRoom( Q_max( cost, data ) - data + MOD_MARGIN, heapblock, 0 ))
 		{
 			// try again later
 			Con_Reportf( "%s: no room for now, %s free, %s needed%s\n", mod->name, Q_memprint( PSP_HeapFree( )),
-				Q_memprint( cost + MOD_MARGIN ), Mod_HasBlocks( block, MOD_CONVERT_BLOCK ) ? "" : va( ", no blocks of %s and %s", Q_memprint( block ), Q_memprint( MOD_CONVERT_BLOCK )));
+				Q_memprint( cost + MOD_MARGIN ), Mod_HasBlocks( block, heapblock ) ? "" : va( ", no blocks of %s and %s", Q_memprint( block ), Q_memprint( heapblock )));
 			mod->numplanes = host.realtime + MOD_RETRY_TIME + 1.0f;
 			return;
 		}
@@ -943,7 +1089,7 @@ static void Mod_WarmFrom( model_t *mod, byte *buf, fs_offset_t length, byte *all
 
 	const size_t before = PSP_HeapFree();
 
-	Con_Reportf( "loading %s, %s free%s\n", mod->name, Q_memprint( before ), poolflags ? ", its data in P5 RAM" : "" );
+	Con_Reportf( "loading %s, %s free%s, a block of %s for its textures\n", mod->name, Q_memprint( before ), poolflags ? ", its data in P5 RAM" : "", Q_memprint( heapblock ));
 	Mod_AnimsForget( mod );
 	Mem_FreePool( &mod->mempool );
 	mod->textures = NULL;
@@ -1170,7 +1316,7 @@ qboolean Mod_Use( model_t *mod )
 	if( !mod )
 		return false;
 
-	if( mod->type != mod_studio )
+	if( mod->type != mod_studio && ( mod->type != mod_sprite || FBitSet( mod->flags, MODEL_CLIENT )))
 		return true;
 
 	// 1/10 s

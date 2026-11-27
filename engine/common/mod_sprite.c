@@ -309,6 +309,34 @@ void Mod_LoadSpriteModel( model_t *mod, void *buffer, size_t buffersize, qboolea
 #endif
 }
 
+#if XASH_PSP && !XASH_DEDICATED
+/*
+====================
+Mod_SpriteReload
+
+the file of a cold sprite (Mod_LoadCold): false if it isn't the one that was loaded
+====================
+*/
+qboolean Mod_SpriteReload( model_t *mod, void *buffer, size_t buffersize )
+{
+	const msprite_t *psprite = mod->cache.data;
+	int version, numframes;
+
+	if( !psprite || mod->type != mod_sprite || !Mod_SwapSprite( buffer, buffersize, &version ))
+		return false;
+
+	if( version == SPRITE_VERSION_HL )
+		numframes = ((const dsprite_hl_t *)buffer)->numframes;
+	else numframes = ((const dsprite_q1_t *)buffer)->numframes;
+
+	if( numframes != psprite->numframes )
+		return false;
+
+	Mod_SpriteReloadTextures( mod, buffer );
+	return true;
+}
+#endif
+
 #if XASH_LLVM_LIBFUZZER
 int EXPORT Fuzz_Mod_LoadSpriteModel( const uint8_t *Data, size_t Size );
 int EXPORT Fuzz_Mod_LoadSpriteModel( const uint8_t *Data, size_t Size )

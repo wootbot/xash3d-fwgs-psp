@@ -5693,6 +5693,7 @@ typedef struct
 	struct geplan_s	*plans;		// R_StudioGEDrawPlan, by skin family
 	void		**blocks;		// batch memory, freed with the model
 	int		numblocks;
+	size_t		bytes;		// its blocks (gu_meminfo)
 } gemodel_t;
 
 static gemodel_t	*ge_cache[GE_CACHE_SIZE];
@@ -5845,6 +5846,7 @@ static qboolean R_StudioGEBuildBatch( gemodel_t *gm, gebatch_t *batch, const geu
 	gm->blocks = blocks;
 	gm->blocks[gm->numblocks++] = mem;
 	ge_cache_bytes += size;
+	gm->bytes += size;
 
 	byte *v = mem;
 	uint *cmd = (uint *)( mem + vbytes );
@@ -11944,4 +11946,20 @@ qboolean R_StudioFillAPI( engine_studio_api_t *api, r_studio_interface_t *pDefau
 void R_StudioSetDrawInterface( r_studio_interface_t *pDraw )
 {
 	pStudioDraw = pDraw;
+}
+
+// gu_meminfo: the GE copies of the models' meshes
+void R_StudioGEMemInfo( void )
+{
+	size_t bytes = 0;
+	int models = 0;
+
+	for( int i = 0; i < GE_CACHE_SIZE; i++ )
+	{
+		if( !ge_cache[i] )
+			continue;
+		bytes += ge_cache[i]->bytes;
+		models++;
+	}
+	gEngfuncs.Con_Printf( "studio GE meshes: %d models, %d KB (without their batch tables)\n", models, (int)( bytes >> 10 ));
 }

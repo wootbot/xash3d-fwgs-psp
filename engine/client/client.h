@@ -1105,6 +1105,7 @@ int CL_ParsePacketEntities( sizebuf_t *msg, qboolean delta, connprotocol_t proto
 qboolean CL_AddVisibleEntity( cl_entity_t *ent, int entityType );
 #if XASH_PSP
 void CL_DrawPlaceholders( void );
+void UI_PSPImages( void );
 #endif
 void CL_ResetLatchedVars( cl_entity_t *ent, qboolean full_reset );
 qboolean CL_GetEntitySpatialization( struct channel_s *ch );
