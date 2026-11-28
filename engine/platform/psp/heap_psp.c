@@ -42,7 +42,7 @@ make room by, are the map heap's.
 #include <malloc.h>
 #include <pspkernel.h>
 
-#define PSP_SESSION_HEAP_KB	( 8 * 1024 ) // ~6.8 MB at most in a big map online
+#define PSP_SESSION_HEAP_KB	( 4608 ) // 3.0-3.5 MB in use, loads 3.5-3.9 MB at most (psp_meminfo)
 #define PSP_MAP_HEAP_MIN	( 4 * 1024 * 1024 )	// below that, no split
 
 // dlmalloc_psp.c
@@ -73,6 +73,7 @@ static void PSP_TraceClear( void );
 #endif
 
 static int psp_mapscope;
+static size_t ht_now, ht_peak; // the session heap's high-water mark, see PSP_HeapCount
 
 static struct
 {
@@ -131,6 +132,11 @@ void PSP_HeapSplit( size_t total )
 	hp.size = size;
 	hp.outside = mallinfo().uordblks - before;
 	hp.session = total - hp.outside;
+
+	__malloc_lock( _REENT );
+	ht_now -= Q_min( ht_now, malloc_usable_size( hp.base ));
+	ht_peak = ht_now;
+	__malloc_unlock( _REENT );
 }
 
 // newlib's in-use count includes the map heap's block
@@ -139,6 +145,109 @@ static size_t PSP_SessionUsed( void )
 	const size_t used = mallinfo().uordblks;
 
 	return used > hp.outside ? used - hp.outside : 0;
+}
+
+/*
+=============================================================================
+
+the session heap's high-water mark: the engine's malloc, calloc, memalign, realloc
+and free are linked through here (-Wl,--wrap in engine/wscript) and counted by the
+blocks' usable size. A map's load runs in one frame, sampling mallinfo per frame
+would miss its peak. newlib's own blocks (stdio and the like) and the block headers
+aren't counted: the report adds what mallinfo has above the count now
+
+=============================================================================
+*/
+void *__real_malloc( size_t size );
+void *__real_calloc( size_t n, size_t size );
+void *__real_memalign( size_t align, size_t size );
+void *__real_realloc( void *p, size_t size );
+void __real_free( void *p );
+void *__wrap_malloc( size_t size );
+void *__wrap_calloc( size_t n, size_t size );
+void *__wrap_memalign( size_t align, size_t size );
+void *__wrap_realloc( void *p, size_t size );
+void __wrap_free( void *p );
+
+static void PSP_HeapCount( void *p, size_t old )
+{
+	__malloc_lock( _REENT );
+	ht_now += ( p ? malloc_usable_size( p ) : 0 ) - old;
+	if( ht_now > ht_peak )
+		ht_peak = ht_now;
+	__malloc_unlock( _REENT );
+}
+
+void *__wrap_malloc( size_t size )
+{
+	void *p = __real_malloc( size );
+
+	if( p ) PSP_HeapCount( p, 0 );
+	return p;
+}
+
+void *__wrap_calloc( size_t n, size_t size )
+{
+	void *p = __real_calloc( n, size );
+
+	if( p ) PSP_HeapCount( p, 0 );
+	return p;
+}
+
+void *__wrap_memalign( size_t align, size_t size )
+{
+	void *p = __real_memalign( align, size );
+
+	if( p ) PSP_HeapCount( p, 0 );
+	return p;
+}
+
+void *__wrap_realloc( void *old, size_t size )
+{
+	const size_t oldsize = old ? malloc_usable_size( old ) : 0;
+	void *p = __real_realloc( old, size );
+
+	if( p || !size ) // realloc( p, 0 ) frees it
+		PSP_HeapCount( p, oldsize );
+	return p;
+}
+
+void __wrap_free( void *p )
+{
+	if( !p )
+		return;
+
+	const size_t size = malloc_usable_size( p );
+
+	__real_free( p );
+	PSP_HeapCount( NULL, size );
+}
+
+// room for a block of this size in the session heap: tried, not counted for the
+// high-water mark
+int PSP_SessionHasBlock( size_t size )
+{
+	// volatile, or gcc drops the malloc/free pair and assumes success
+	void *volatile p = __real_malloc( size );
+
+	__real_free( p );
+	return p != NULL;
+}
+
+// the most the session heap held since the last PSP_HeapResetPeak
+size_t PSP_SessionPeak( void )
+{
+	const size_t used = PSP_SessionUsed();
+	const size_t uncounted = used > ht_now ? used - ht_now : 0;
+
+	return Q_max( ht_peak + uncounted, used );
+}
+
+void PSP_HeapResetPeak( void )
+{
+	__malloc_lock( _REENT );
+	ht_peak = ht_now;
+	__malloc_unlock( _REENT );
 }
 
 static inline qboolean PSP_InMapHeap( const void *p )
@@ -364,11 +473,7 @@ int PSP_HeapHasBlock( size_t size )
 	void *volatile p;
 
 	if( !hp.space )
-	{
-		p = malloc( size );
-		free( p );
-		return p != NULL;
-	}
+		return PSP_SessionHasBlock( size );
 
 	HEAP_LOCK();
 	if(( p = mspace_malloc( hp.space, size )))
@@ -390,14 +495,7 @@ static size_t PSP_LargestBlock( qboolean map )
 
 		if( map )
 			ok = PSP_HeapHasBlock( mid );
-		else
-		{
-			// volatile, or gcc drops the malloc/free pair and assumes success
-			void *volatile p = malloc( mid );
-
-			free( p );
-			ok = p != NULL;
-		}
+		else ok = PSP_SessionHasBlock( mid );
 
 		if( ok )
 			lo = mid;
@@ -423,6 +521,7 @@ void PSP_HeapInfo( psp_heapinfo_t *out )
 	out->split = hp.space != NULL;
 	out->session_size = hp.session;
 	out->session_used = Q_min( PSP_SessionUsed(), hp.session );
+	out->session_peak = Q_min( PSP_SessionPeak(), hp.session );
 	out->map_size = hp.size;
 	out->map_used = Q_min( hp.used, hp.size );
 	out->map_blocks = hp.blocks;
@@ -540,6 +639,10 @@ void PSP_MapHeapNewMap( int report )
 
 	if( !hp.space )
 		return;
+
+	// for the session heap's size: the most it held for the last map and its load
+	Con_Printf( "session heap: %s at most since the last map (of %s)\n", Q_memprint( PSP_SessionPeak( )), Q_memprint( hp.session ));
+	PSP_HeapResetPeak();
 
 	if( !hp.blocks )
 	{

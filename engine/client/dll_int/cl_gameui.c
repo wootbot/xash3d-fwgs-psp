@@ -20,6 +20,9 @@ GNU General Public License for more details.
 #include "input.h"
 #include "server.h" // !!svgame.hInstance
 #include "vid_common.h"
+#if XASH_PSP
+#include "platform/platform.h" // PSP_MapScopeBegin
+#endif
 
 static void 	UI_UpdateUserinfo( void );
 
@@ -570,11 +573,14 @@ void UI_PSPEvictImages( void )
 	size_t bytes;
 
 	ui_loading = true;
-	if( !pfnEvictTexture || ui_evicted )
+	if( !pfnEvictTexture )
 		return;
 
+	// every time, not only when they're up: the ones loaded since the last time (the
+	// loading screen's) are in the map heap too, which starts over after this
 	bytes = UI_PSPEvict( &count );
-	Con_Reportf( "menu images: %d given back for the map's load, %s\n", count, Q_memprint( bytes ));
+	if( count )
+		Con_Reportf( "menu images: %d given back for the map's load, %s\n", count, Q_memprint( bytes ));
 }
 
 void UI_PSPImages( void )
@@ -662,7 +668,17 @@ static HIMAGE GAME_EXPORT pfnPIC_Load( const char *szPicName, const byte *image_
 	SetBits( flags, TF_IMAGE );
 
 	Image_SetForceFlags( IL_LOAD_DECAL ); // allow decal images for menu
+#if XASH_PSP
+	// a file's picture is given back before every map's load (UI_PSPEvictImages), so
+	// before the map heap starts over: it can be there (the background alone is 456 KB)
+	if( !image_buf )
+		PSP_MapScopeBegin();
+#endif
 	tx = ref.dllFuncs.GL_LoadTexture( szPicName, image_buf, image_size, flags );
+#if XASH_PSP
+	if( !image_buf )
+		PSP_MapScopeEnd();
+#endif
 	Image_ClearForceFlags();
 
 #if XASH_PSP

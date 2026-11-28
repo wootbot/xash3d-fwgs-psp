@@ -25,7 +25,7 @@ GNU General Public License for more details.
 typedef struct
 {
 	int	split;	// false: one heap as before (no room for the map heap)
-	size_t	session_size, session_used;
+	size_t	session_size, session_used, session_peak;
 	size_t	map_size, map_used;
 	unsigned int	map_blocks;
 	unsigned int	to_session, to_map;	// blocks that went to the other heap
@@ -36,6 +36,7 @@ void PSP_HeapSplit( size_t total );
 void PSP_HeapRegisterCommands( void );
 void PSP_HeapInfo( psp_heapinfo_t *out );
 size_t PSP_SessionLargestBlock( void );
+int PSP_SessionHasBlock( size_t size ); // tried, not counted for the high-water mark
 size_t PSP_MapLargestBlock( void );
 
 // the map heap, the session heap when it's full
@@ -74,5 +75,7 @@ void PSP_MapScopeEnd( void );
 int PSP_MapScope( void );
 // a map loads online and the last one's assets are gone
 void PSP_MapHeapNewMap( int report );
+size_t PSP_SessionPeak( void ); // since the last PSP_HeapResetPeak, the last map
+void PSP_HeapResetPeak( void );
 
 #endif // HEAP_PSP_H

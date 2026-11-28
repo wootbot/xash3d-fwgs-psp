@@ -13,14 +13,16 @@ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 GNU General Public License for more details.
 */
 
-// psp_memgraph 1 draws a bar per memory: the user RAM (modules, the engine heap by
-// what holds it, free), the VRAM (by owner, free) and the P5 RAM. The heap is split
-// by the names of the engine's memory pools, the renderer's textures and the
-// animations in the studio models; "other" is what the heap holds outside them
-// (the renderer's own buffers, game library mallocs). Thread stacks and the game
-// libraries' own allocations from the kernel aren't in any bar.
-// With the heap split (heap_psp.c) a "Heaps" bar shows the session heap and the map
-// heap, each with what is free in it.
+// psp_memgraph 1 draws a bar per memory: the user RAM (modules, the session heap and
+// the map heap of heap_psp.c, each with what is free in it, the kernel's free memory),
+// a bar for each of the two heaps by what holds it, the VRAM (by owner, free) and the
+// P5 RAM. What a heap holds is told by the names of the engine's memory pools (in the
+// map heap the pools made with MEM_MAP), the renderer's textures (by the heap they were
+// allocated for) and the animations in the studio models; "other" is what the heap
+// holds outside them (the renderer's own buffers, game library mallocs). A block that
+// fell back to the other heap (psp_meminfo counts them) is shown in its pool's heap.
+// Thread stacks and the game libraries' own allocations from the kernel aren't in any
+// bar. Without the split there is one heap, shown as the session heap.
 
 #include "common.h"
 #include "client.h"
@@ -45,25 +47,16 @@ typedef struct
 	byte		color[3];
 } mg_kind_t;
 
+// the RAM summary
 enum
 {
 	RAM_ENGINECODE = 0,
 	RAM_GAMECODE,
 	RAM_SYSMODULES,
-	RAM_MAP,
-	RAM_MODELS,
-	RAM_ANIMS,
-	RAM_TEXTURES,
-	RAM_SOUNDS,
-	RAM_ENTITIES,
-	RAM_CLIENT,
-	RAM_RENDER,
-	RAM_FILESYSTEM,
-	RAM_IMAGELIB,
-	RAM_COMMANDS,
-	RAM_ENGINE,
-	RAM_OTHER,
-	RAM_HEAPFREE,
+	RAM_SESSION,
+	RAM_SESSIONFREE,
+	RAM_MAPHEAP,
+	RAM_MAPFREE,
 	RAM_KERNELFREE,
 	RAM_KINDS
 };
@@ -73,7 +66,36 @@ static const mg_kind_t mg_ram[RAM_KINDS] =
 	{ "code", { 0x60, 0x60, 0xff }},
 	{ "game", { 0x40, 0xa0, 0xff }},
 	{ "sys", { 0x90, 0x90, 0xc0 }},
+	{ "session", { 0x20, 0xb0, 0xb0 }},
+	{ "free", { 0x28, 0x50, 0x50 }},
 	{ "map", { 0xff, 0x80, 0x20 }},
+	{ "free", { 0x60, 0x48, 0x30 }},
+	{ "kfree", { 0x30, 0x30, 0x30 }},
+};
+
+// what a heap holds, for the Session and the Map bars
+enum
+{
+	HEAP_WORLD = 0,
+	HEAP_MODELS,
+	HEAP_ANIMS,
+	HEAP_TEXTURES,
+	HEAP_SOUNDS,
+	HEAP_ENTITIES,
+	HEAP_CLIENT,
+	HEAP_RENDER,
+	HEAP_FILESYSTEM,
+	HEAP_IMAGELIB,
+	HEAP_COMMANDS,
+	HEAP_ENGINE,
+	HEAP_OTHER,
+	HEAP_FREE,
+	HEAP_KINDS
+};
+
+static const mg_kind_t mg_heap[HEAP_KINDS] =
+{
+	{ "world", { 0xff, 0x80, 0x20 }},
 	{ "models", { 0x20, 0xc0, 0x40 }},
 	{ "anims", { 0xb0, 0xff, 0x40 }},
 	{ "tex", { 0xff, 0x40, 0x40 }},
@@ -87,7 +109,6 @@ static const mg_kind_t mg_ram[RAM_KINDS] =
 	{ "engine", { 0x20, 0x80, 0xc0 }},
 	{ "other", { 0xa0, 0xa0, 0xa0 }},
 	{ "free", { 0x48, 0x48, 0x48 }},
-	{ "kfree", { 0x30, 0x30, 0x30 }},
 };
 
 #define VRAM_FREE	GUMEM_KINDS
@@ -107,17 +128,6 @@ static const mg_kind_t mg_vram[VRAM_KINDS] =
 	{ "free", { 0x48, 0x48, 0x48 }},
 };
 
-// the two fixed parts of the heap (heap_psp.c)
-enum { HEAP_SESSION = 0, HEAP_SESSIONFREE, HEAP_MAP, HEAP_MAPFREE, HEAP_KINDS };
-
-static const mg_kind_t mg_heaps[HEAP_KINDS] =
-{
-	{ "session", { 0x20, 0x80, 0xc0 }},
-	{ "free", { 0x30, 0x48, 0x60 }},
-	{ "map", { 0xff, 0x80, 0x20 }},
-	{ "free", { 0x60, 0x48, 0x30 }},
-};
-
 enum { P5_USED = 0, P5_FREE, P5_KINDS };
 
 static const mg_kind_t mg_p5[P5_KINDS] =
@@ -132,7 +142,8 @@ static struct
 	size_t	ram[RAM_KINDS];
 	size_t	vram[VRAM_KINDS];
 	size_t	p5[P5_KINDS];
-	size_t	heaps[HEAP_KINDS];
+	size_t	session[HEAP_KINDS];
+	size_t	map[HEAP_KINDS];
 	qboolean	split;
 	void	(*memstats)( gu_memstats_t *out );
 } mg;
@@ -252,16 +263,17 @@ collecting
 */
 typedef struct
 {
-	size_t	pools;	// the heap's pools together
-	size_t	cat[RAM_KINDS];
+	size_t	pools[2];		// the pools together, in the session heap and in the map heap
+	size_t	cat[2][HEAP_KINDS];
 } mg_pools_t;
 
-static void MG_Pool( const char *name, size_t realsize, qboolean isvolatile, void *ctx )
+static void MG_Pool( const char *name, size_t realsize, int flags, void *ctx )
 {
 	mg_pools_t *p = ctx;
-	int kind = RAM_ENGINE;
+	const int heap = FBitSet( flags, MEM_MAP ) ? 1 : 0;
+	int kind = HEAP_ENGINE;
 
-	if( isvolatile )
+	if( FBitSet( flags, MEM_VOLATILE ))
 		return; // these may be in the P5 RAM
 
 	// the model pools are named "^2maps/x.bsp^7"
@@ -269,26 +281,33 @@ static void MG_Pool( const char *name, size_t realsize, qboolean isvolatile, voi
 		name += 2;
 
 	if( !Q_strncmp( name, "maps/", 5 ))
-		kind = RAM_MAP;
+		kind = HEAP_WORLD;
 	else if( Q_stristr( name, ".mdl" ) || Q_stristr( name, ".spr" ))
-		kind = RAM_MODELS;
+		kind = HEAP_MODELS;
 	else if( Q_stristr( name, "Sound" ))
-		kind = RAM_SOUNDS;
-	else if( !Q_strcmp( name, "Client Edicts Zone" ))
-		kind = RAM_ENTITIES;
+		kind = HEAP_SOUNDS;
+	else if( !Q_strcmp( name, "Client Edicts Zone" ) || !Q_strcmp( name, "Local Server" ) || !Q_strcmp( name, "Server Edicts Zone" ))
+		kind = HEAP_ENTITIES;
 	else if( !Q_strcmp( name, "Client Static Pool" ))
-		kind = RAM_CLIENT;
+		kind = HEAP_CLIENT;
 	else if( !Q_strcmp( name, "Render Zone" ))
-		kind = RAM_RENDER;
+		kind = HEAP_RENDER;
 	else if( !Q_strcmp( name, "FileSystem Pool" ) || Q_stristr( name, ".wad" ))
-		kind = RAM_FILESYSTEM; // the WAD pools hold their directories
-	else if( !Q_strcmp( name, "ImageLib Pool" ))
-		kind = RAM_IMAGELIB;
+		kind = HEAP_FILESYSTEM; // the WAD pools hold their directories
+	else if( !Q_strncmp( name, "ImageLib ", 9 ))
+		kind = HEAP_IMAGELIB;
 	else if( !Q_strcmp( name, "BaseCmd" ) || !Q_strncmp( name, "Console ", 8 ))
-		kind = RAM_COMMANDS;
+		kind = HEAP_COMMANDS;
 
-	p->cat[kind] += realsize;
-	p->pools += realsize;
+	p->cat[heap][kind] += realsize;
+	p->pools[heap] += realsize;
+}
+
+// what the pools and the textures don't hold of what is in use, and what is free
+static void MG_HeapRest( size_t *bar, size_t used, size_t size, size_t accounted )
+{
+	bar[HEAP_OTHER] = used > accounted ? used - accounted : 0;
+	bar[HEAP_FREE] = size > used ? size - used : 0;
 }
 
 static void MG_Modules( size_t *engine, size_t *game, size_t *sys )
@@ -329,7 +348,8 @@ static void MG_Collect( void )
 	const struct mallinfo mi = mallinfo();
 	mg_pools_t pools;
 	gu_memstats_t gu;
-	size_t texram = 0, accounted, anims, p5used, p5total;
+	psp_heapinfo_t hi;
+	size_t tex[2] = { 0 }, anims, p5used, p5total;
 	int p5blocks;
 
 	memset( &pools, 0, sizeof( pools ));
@@ -346,41 +366,56 @@ static void MG_Collect( void )
 	memset( mg.ram, 0, sizeof( mg.ram ));
 	MG_Modules( &mg.ram[RAM_ENGINECODE], &mg.ram[RAM_GAMECODE], &mg.ram[RAM_SYSMODULES] );
 
-	for( int i = 0; i < GUMEM_KINDS; i++ )
-		texram += gu.ram[i];
-
-	mg.ram[RAM_MAP] = pools.cat[RAM_MAP];
-	mg.ram[RAM_ANIMS] = Q_min( anims, pools.cat[RAM_MODELS] );
-	mg.ram[RAM_MODELS] = pools.cat[RAM_MODELS] - mg.ram[RAM_ANIMS];
-	mg.ram[RAM_TEXTURES] = texram;
-	mg.ram[RAM_SOUNDS] = pools.cat[RAM_SOUNDS];
-	mg.ram[RAM_ENTITIES] = pools.cat[RAM_ENTITIES];
-	for( int i = RAM_CLIENT; i <= RAM_ENGINE; i++ )
-		mg.ram[i] = pools.cat[i];
-
-	psp_heapinfo_t hi;
-	size_t heapused;
-
 	PSP_HeapInfo( &hi );
 	mg.split = hi.split;
-	if( hi.split )
+
+	for( int i = 0; i < GUMEM_KINDS; i++ )
 	{
-		// newlib counts the map heap's block as in use: what is in it instead
-		heapused = hi.session_used + hi.map_used;
-		mg.heaps[HEAP_SESSION] = hi.session_used;
-		mg.heaps[HEAP_SESSIONFREE] = hi.session_size - hi.session_used;
-		mg.heaps[HEAP_MAP] = hi.map_used;
-		mg.heaps[HEAP_MAPFREE] = hi.map_size - hi.map_used;
-		mg.ram[RAM_HEAPFREE] = mg.heaps[HEAP_SESSIONFREE] + mg.heaps[HEAP_MAPFREE];
+		tex[1] += mg.split ? gu.ram_map[i] : 0;
+		tex[0] += gu.ram[i] - ( mg.split ? gu.ram_map[i] : 0 );
+	}
+
+	for( int h = 0; h < 2; h++ )
+	{
+		size_t *bar = h ? mg.map : mg.session;
+
+		memcpy( bar, pools.cat[h], sizeof( mg.session ));
+		bar[HEAP_TEXTURES] = tex[h];
+	}
+
+	if( !mg.split )
+	{
+		// one heap: the MEM_MAP pools are in it too
+		for( int i = 0; i < HEAP_KINDS; i++ )
+			mg.session[i] += mg.map[i];
+		memset( mg.map, 0, sizeof( mg.map ));
+	}
+
+	// the studio models are in the map heap (mod_studio.c), without the split in the only one
+	{
+		size_t *bar = mg.split ? mg.map : mg.session;
+
+		bar[HEAP_ANIMS] = Q_min( anims, bar[HEAP_MODELS] );
+		bar[HEAP_MODELS] -= bar[HEAP_ANIMS];
+	}
+
+	if( mg.split )
+	{
+		MG_HeapRest( mg.session, hi.session_used, hi.session_size, pools.pools[0] + tex[0] );
+		MG_HeapRest( mg.map, hi.map_used, hi.map_size, pools.pools[1] + tex[1] );
+		mg.ram[RAM_SESSION] = hi.session_used;
+		mg.ram[RAM_SESSIONFREE] = mg.session[HEAP_FREE];
+		mg.ram[RAM_MAPHEAP] = hi.map_used;
+		mg.ram[RAM_MAPFREE] = mg.map[HEAP_FREE];
 	}
 	else
 	{
-		heapused = mi.uordblks;
-		mg.ram[RAM_HEAPFREE] = PSP_HeapFree();
-	}
+		const size_t heapfree = PSP_HeapFree();
 
-	accounted = pools.pools + texram;
-	mg.ram[RAM_OTHER] = heapused > accounted ? heapused - accounted : 0;
+		MG_HeapRest( mg.session, mi.uordblks, mi.uordblks + heapfree, pools.pools[0] + pools.pools[1] + tex[0] );
+		mg.ram[RAM_SESSION] = mi.uordblks;
+		mg.ram[RAM_SESSIONFREE] = heapfree;
+	}
 	mg.ram[RAM_KERNELFREE] = sceKernelTotalFreeMemSize();
 
 	for( int i = 0; i < GUMEM_KINDS; i++ )
@@ -490,9 +525,10 @@ static int MG_DrawBar( qboolean draw, int y, int width, int lineh, const char *t
 static int MG_Draw( qboolean draw, int y, int width, int lineh )
 {
 	y = MG_DrawBar( draw, y, width, lineh, "RAM", mg_ram, mg.ram, RAM_KINDS );
-	y = MG_DrawBar( draw, y, width, lineh, "VRAM", mg_vram, mg.vram, VRAM_KINDS );
+	y = MG_DrawBar( draw, y, width, lineh, mg.split ? "Session" : "Heap", mg_heap, mg.session, HEAP_KINDS );
 	if( mg.split )
-		y = MG_DrawBar( draw, y, width, lineh, "Heaps", mg_heaps, mg.heaps, HEAP_KINDS );
+		y = MG_DrawBar( draw, y, width, lineh, "Map", mg_heap, mg.map, HEAP_KINDS );
+	y = MG_DrawBar( draw, y, width, lineh, "VRAM", mg_vram, mg.vram, VRAM_KINDS );
 	y = MG_DrawBar( draw, y, width, lineh, "P5 RAM", mg_p5, mg.p5, P5_KINDS );
 	return y;
 }
@@ -524,7 +560,51 @@ void PSP_DrawMemGraph( void )
 	MG_Draw( true, top + 2, width, lineh );
 }
 
+static void MG_DumpBar( const char *title, const mg_kind_t *kinds, const size_t *sizes, int count )
+{
+	size_t total = 0;
+
+	for( int i = 0; i < count; i++ )
+		total += sizes[i];
+
+	Con_Printf( "%s %u KB:", title, (uint)( total >> 10 ));
+	for( int i = 0; i < count; i++ )
+	{
+		if( sizes[i] )
+			Con_Printf( " %s %u", kinds[i].name, (uint)( sizes[i] >> 10 ));
+	}
+	Con_Printf( "\n" );
+}
+
+// psp_memgraph_dump: the bars as text (in KB), and the renderer's RAM textures by kind
+static void MG_Dump_f( void )
+{
+	static const char *texkinds[GUMEM_KINDS] = { "screen", "verts", "lmaps", "world", "models", "spr", "images", "pal", "other" };
+	gu_memstats_t gu;
+
+	MG_Collect();
+	mg.nexttime = host.realtime + MG_INTERVAL;
+
+	MG_DumpBar( "RAM", mg_ram, mg.ram, RAM_KINDS );
+	MG_DumpBar( mg.split ? "Session" : "Heap", mg_heap, mg.session, HEAP_KINDS );
+	if( mg.split )
+		MG_DumpBar( "Map", mg_heap, mg.map, HEAP_KINDS );
+
+	if( !mg.memstats )
+		return;
+
+	mg.memstats( &gu );
+	Con_Printf( "textures in RAM (session/map):" );
+	for( int i = 0; i < GUMEM_KINDS; i++ )
+	{
+		if( gu.ram[i] )
+			Con_Printf( " %s %u/%u", texkinds[i], (uint)(( gu.ram[i] - gu.ram_map[i] ) >> 10 ), (uint)( gu.ram_map[i] >> 10 ));
+	}
+	Con_Printf( "\n" );
+}
+
 void PSP_MemGraphInit( void )
 {
 	Cvar_RegisterVariable( &psp_memgraph );
+	Cmd_AddCommand( "psp_memgraph_dump", MG_Dump_f, "print the memory graph's numbers (KB)" );
 }

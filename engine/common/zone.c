@@ -830,14 +830,14 @@ void Mem_PrintStats( void )
 
 #if XASH_PSP
 // the memory graph (psp_memgraph): every pool's name and size
-void Mem_PSPForEachPool( void (*func)( const char *name, size_t realsize, qboolean isvolatile, void *ctx ), void *ctx )
+void Mem_PSPForEachPool( void (*func)( const char *name, size_t realsize, int flags, void *ctx ), void *ctx )
 {
 	for( size_t i = 0; i < poolcount; i++ )
 	{
 		const mempool_t *pool = &poolchain[i];
 
 		if( pool->filename )
-			func( pool->name, pool->realsize, FBitSet( pool->flags, MEM_VOLATILE ), ctx );
+			func( pool->name, pool->realsize, pool->flags, ctx );
 	}
 }
 #endif

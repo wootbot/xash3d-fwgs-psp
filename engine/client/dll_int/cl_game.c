@@ -1043,9 +1043,19 @@ void CL_InitEdicts( int maxclients )
 
 	if( !clgame.mempool ) return; // Host_Error without client
 #if XASH_PSP
-	// a new server: the last map's assets go, the map heap starts over (model.c)
+	// a new server: the last map's assets and sky go, the map heap starts over (model.c)
 	if( cls.state >= ca_connected )
+	{
+		if( !SV_Active( ))
+		{
+			ref.dllFuncs.R_SetupSky( NULL );
+			CL_PSPFreeEffects();
+		}
 		Mod_PSPNewServer();
+	}
+
+	// the first blocks in a new map heap, see CL_PSPAllocEffects
+	CL_PSPAllocEffects( clgame.mempool );
 #endif
 #if XASH_LOW_MEMORY != 2
 	CL_UPDATE_BACKUP = ( maxclients <= 1 ) ? SINGLEPLAYER_BACKUP : MULTIPLAYER_BACKUP;

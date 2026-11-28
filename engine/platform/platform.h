@@ -199,7 +199,7 @@ void PSP_MemGraphInit( void );
 void PSP_DrawMemGraph( void );
 qboolean PSP_IsGameModule( int uid );
 struct model_s *Mod_PSPKnown( int i );
-void Mem_PSPForEachPool( void (*func)( const char *name, size_t realsize, qboolean isvolatile, void *ctx ), void *ctx );
+void Mem_PSPForEachPool( void (*func)( const char *name, size_t realsize, int flags, void *ctx ), void *ctx ); // flags: MEM_VOLATILE, MEM_MAP
 qboolean PSP_PlayerModelFits( const char *name );
 void PSP_VolatileInit( void );
 void PSP_VolatileShutdown( void );

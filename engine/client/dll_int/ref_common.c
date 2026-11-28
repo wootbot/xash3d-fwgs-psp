@@ -134,6 +134,10 @@ void R_SetupSky( const char *name )
 	ref.dllFuncs.R_SetupSky( NULL ); // unload skybox
 	Con_DPrintf( "SKY:  " );
 
+#if XASH_PSP
+	// the map's: the map heap, unloaded before it starts over (CL_InitEdicts)
+	PSP_MapScopeBegin();
+#endif
 	for( i = 0; i < SKYBOX_MAX_SIDES; i++ )
 	{
 		skyboxTextures[i] = ref.dllFuncs.GL_LoadTexture( sidenames[i], NULL, 0, TF_CLAMP|TF_SKY );
@@ -143,6 +147,9 @@ void R_SetupSky( const char *name )
 
 		Con_DPrintf( "%s%s%s", name, r_skyBoxSuffix[i], i != 5 ? ", " : ". " );
 	}
+#if XASH_PSP
+	PSP_MapScopeEnd();
+#endif
 
 	if( i == SKYBOX_MAX_SIDES )
 	{

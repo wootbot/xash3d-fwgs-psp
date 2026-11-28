@@ -27,7 +27,10 @@ class ziparchive(Task.Task):
 		with zipfile.ZipFile(outfile, **kwargs) as zf:
 			for src in self.inputs:
 				infile  = src.path_from(src.ctx.launch_node())
-				arcfile = src.path_from(self.relative_to)
+				# relative_to may be a list: the first directory that has the file
+				bases = self.relative_to if isinstance(self.relative_to, list) else [self.relative_to]
+				base = next((b for b in bases if src.is_child_of(b)), bases[0])
+				arcfile = src.path_from(base)
 
 				# TODO: pass excluded list from TaskGen
 				Logs.debug('%s: %s <- %s as %s', self.__class__.__name__, outfile, infile, arcfile)

@@ -1538,6 +1538,12 @@ static void CL_Connect_f( void )
 	// if running a local server, kill it and reissue
 	if( SV_Active( ))
 		SV_Shutdown( "Server was killed due to connection to remote server\n" );
+#if XASH_PSP
+	// the server library goes too, loaded at startup or by a local game: its entities
+	// are in the map heap, which starts over for the server's map, and its module's
+	// memory is the kernel's, which Wi-Fi needs. SV_InitGame loads it again
+	SV_UnloadProgs();
+#endif
 	NET_Config( true, !cl_nat.value ); // allow remote
 
 	Con_Printf( "server %s\n", server );

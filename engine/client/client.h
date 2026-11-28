@@ -1170,6 +1170,12 @@ void CL_ClearParticles( void );
 void CL_FreeParticles( void );
 void CL_InitTempEnts( void );
 void CL_FreeTempEnts( void );
+#if XASH_PSP
+void CL_PSPAllocEffects( poolhandle_t pool );
+void CL_PSPFreeEffects( void );
+void CL_PSPAllocParticles( poolhandle_t pool );
+void CL_PSPFreeParticles( void );
+#endif
 void CL_TempEntUpdate( void );
 #if XASH_PSP
 void CL_AddLateMuzzleFlashes( void );

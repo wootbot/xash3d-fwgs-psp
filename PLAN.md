@@ -82,7 +82,7 @@ Frame budget at 60 fps (16.7 ms) for the ceiling scene, roughly:
       the sky's quantization (1.6 s), lightmap pages (~1 s), opens and reads of what's needed.
 - [x] Memory in the stress scene: 7 MB left (2026-11-24).
 - [x] Heap in pieces over long sessions (maps failing with 28 MB free): the heap is split at startup into an
-      8 MB session heap and a ~28 MB map heap (`engine/platform/psp/heap_psp.c`, dlmalloc mspace). Online,
+      4.5 MB session heap and a ~31.5 MB map heap (`engine/platform/psp/heap_psp.c`, dlmalloc mspace). Online,
       every map change finds the map heap empty and makes it again (2026-11-28). `psp_mapheap`, `psp_memgraph`.
       Left: a local game keeps its models across levels, so its map heap isn't made again there.
 - [~] Big maps: `deluge_beta_v3` (25 MB) loads and runs, 56-61 fps at its main start depending on the

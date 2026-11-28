@@ -1814,7 +1814,11 @@ void GU_MemStats( gu_memstats_t *out )
 		if( tex->dstTexture && tex->size )
 		{
 			if( !FBitSet( tex->flags, TF_IMG_INVRAM ))
+			{
 				out->ram[GL_MemKind( tex )] += tex->size;
+				if( tex->mapheap )
+					out->ram_map[GL_MemKind( tex )] += tex->size;
+			}
 			else if( map )
 				map[((uint)tex->dstTexture / VRAM_BLOCK ) % VRAM_BLOCKS] = i;
 		}
@@ -1822,7 +1826,11 @@ void GU_MemStats( gu_memstats_t *out )
 		if( tex->dstPalette && tex->dstPalette != gl_palette_332 )
 		{
 			if( !vchkptr( tex->dstPalette ))
+			{
 				out->ram[GUMEM_PALETTES] += PALETTE_SIZE;
+				if( tex->mapheap )
+					out->ram_map[GUMEM_PALETTES] += PALETTE_SIZE;
+			}
 			else if( map )
 				map[((uint)tex->dstPalette / VRAM_BLOCK ) % VRAM_BLOCKS] = i | VRAM_PALETTE;
 		}
@@ -3374,10 +3382,8 @@ qboolean GL_PSPRestoreTexture( int texnum, uint forceflags )
 		room = PSP_HeapHasBlock( decoded );
 	else
 	{
-		void *volatile file = PSP_HeapFree() >= decoded * 2 + 256 * 1024 ? malloc( decoded ) : NULL;
-
-		room = file && PSP_HeapHasBlock( decoded );
-		free( file );
+		// the file in the session heap, the picture in the map heap (cl_gameui.c)
+		room = PSP_HeapFree() >= decoded + 256 * 1024 && PSP_SessionHasBlock( decoded ) && PSP_HeapHasBlock( decoded );
 	}
 	if( !room )
 		return false;

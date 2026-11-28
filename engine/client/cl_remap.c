@@ -16,6 +16,9 @@ GNU General Public License for more details.
 #include "common.h"
 #include "client.h"
 #include "studio.h"
+#if XASH_PSP
+#include "platform/platform.h"
+#endif
 
 /*
 ====================
@@ -465,13 +468,22 @@ CL_EntitySetRemapColors
 */
 qboolean CL_EntitySetRemapColors( cl_entity_t *e, model_t *mod, int top, int bottom )
 {
+	qboolean set = false;
+
+#if XASH_PSP
+	// the textures in the colors are the map's, freed with the entities (CL_FreeEdicts)
+	PSP_MapScopeBegin();
+#endif
 	CL_AllocRemapInfo( e, mod, top, bottom );
 
 	if( CL_GetRemapInfoForEntity( e ))
 	{
 		CL_UpdateRemapInfo( e, top, bottom );
-		return true;
+		set = true;
 	}
+#if XASH_PSP
+	PSP_MapScopeEnd();
+#endif
 
-	return false;
+	return set;
 }

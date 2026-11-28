@@ -429,8 +429,16 @@ int PSP_LoadModule( const char *filename, int mpid, size_t argsize, void *argp )
 int PSP_UnloadModule( int modid, int *sce_code )
 {
 	int status = 0;
+	SceKernelSMOption option = { 0 };
 
-	*sce_code = sceKernelStopModule( modid, 0, NULL, &status, NULL );
+	// module_stop runs in a thread of its own: with the default stack the stop failed
+	// with SCE_KERNEL_ERROR_NO_MEMORY once the server library was loaded (300 KB of
+	// kernel memory left, the largest block 168 KB). It only runs the destructors
+	option.size = sizeof( option );
+	option.stacksize = 16 * 1024;
+	option.priority = 0x20;
+
+	*sce_code = sceKernelStopModule( modid, 0, NULL, &status, &option );
 
 	if( *sce_code < 0 )
 		return -2;
@@ -537,14 +545,9 @@ static size_t PSP_LargestFreeBlock( void )
 	while( hi - lo > 4096 )
 	{
 		size_t mid = lo + ( hi - lo ) / 2;
-		// volatile, or gcc drops the malloc/free pair and assumes success
-		void *volatile p = malloc( mid );
 
-		if( p )
-		{
-			free( p );
+		if( PSP_SessionHasBlock( mid ))
 			lo = mid;
-		}
 		else hi = mid;
 	}
 
@@ -612,8 +615,9 @@ void PSP_PrintMemInfo( void )
 	PSP_HeapInfo( &hi );
 	if( hi.split )
 	{
-		Con_Printf( "session heap: %u of %u KB in use, largest block %u KB\n", (uint)( hi.session_used >> 10 ),
-			(uint)( hi.session_size >> 10 ), (uint)( PSP_LargestFreeBlock() >> 10 ));
+		Con_Printf( "session heap: %u of %u KB in use, %u KB at most since the last map, largest block %u KB\n",
+			(uint)( hi.session_used >> 10 ), (uint)( hi.session_size >> 10 ), (uint)( hi.session_peak >> 10 ),
+			(uint)( PSP_LargestFreeBlock() >> 10 ));
 		Con_Printf( "map heap: %u of %u KB in use in %u blocks, largest block %u KB, made again %u times\n",
 			(uint)( hi.map_used >> 10 ), (uint)( hi.map_size >> 10 ), hi.map_blocks,
 			(uint)( PSP_MapLargestBlock() >> 10 ), hi.resets );

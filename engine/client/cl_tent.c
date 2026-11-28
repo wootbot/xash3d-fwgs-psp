@@ -253,9 +253,8 @@ CL_InitTempents
 */
 void CL_InitTempEnts( void )
 {
-	cl_tempents = Mem_Calloc( cls.mempool, sizeof( TEMPENTITY ) * GI->max_tents );
 #if XASH_PSP
-	cl_tentvis = Mem_Calloc( cls.mempool, sizeof( *cl_tentvis ) * GI->max_tents );
+	// the arrays are the map heap's (CL_PSPAllocEffects)
 	cl_tents_me = Cvar_Get( "cl_tents_me", "1", 0, "simulate temp entities on the Media Engine" );
 	cl_tents_cap = Cvar_Get( "cl_tents_cap", "32", FCVAR_ARCHIVE, "most temp entities alive at once (0 = max_tempents)" );
 #endif
@@ -264,6 +263,38 @@ void CL_InitTempEnts( void )
 	// load tempent sprites (glowshell, muzzleflashes etc)
 	CL_LoadClientSprites ();
 }
+
+#if XASH_PSP
+/*
+================
+CL_PSPAllocEffects
+
+the temp entities (~500 KB), particles and beams in the map heap: freed only before
+it starts over online (CL_PSPFreeEffects) and allocated again first in the new one,
+so they get the same addresses. The client library keeps pointers to its egon beams
+until the next map's InitHUD, they still point at the same slots then
+================
+*/
+void CL_PSPAllocEffects( poolhandle_t pool )
+{
+	if( !cl_tempents )
+	{
+		cl_tempents = Mem_Calloc( pool, sizeof( TEMPENTITY ) * GI->max_tents );
+		cl_tentvis = Mem_Calloc( pool, sizeof( *cl_tentvis ) * GI->max_tents );
+		CL_ClearTempEnts();
+		Con_Reportf( "%s: temp entities at %p\n", __func__, cl_tempents );
+	}
+	CL_PSPAllocParticles( pool );
+}
+
+void CL_PSPFreeEffects( void )
+{
+	CL_FreeTempEnts();
+	cl_free_tents = cl_active_tents = NULL;
+	cl_tents_active = 0;
+	CL_PSPFreeParticles();
+}
+#endif
 
 /*
 ================

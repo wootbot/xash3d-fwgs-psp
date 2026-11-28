@@ -1474,3 +1474,37 @@ on the server with bots), `cmd follownext 0`, `cmd specmode 4` (first person). S
   where it can write it next to the file under `valve/`; elsewhere, e.g. new `models/` folders, the file goes
   uncompressed). sky35up.tga replaced by a 2 KB file: "Decompressed file gfx/env/sky35up.tga (159558 bytes)",
   the server's size, and the sky loads.
+- 2026-11-28: **Session heap 6 MB.** The memgraph shows the RAM by heap and a Session and a Map bar. Moved
+  to the map heap: the sky and the player color textures (loaded outside the map scope; the sky is unloaded
+  before the map heap starts over), and the server library's memory (edicts 706 KB, pmove 317 KB, baselines
+  ~400 KB, strings). The server library stayed loaded after a local game; now it is unloaded when the client
+  connects to a server (`CL_Connect_f`), and `SV_InitGame` loads it again. The unload failed with
+  SCE_KERNEL_ERROR_NO_MEMORY (module_stop's thread with the default stack, 168 KB the largest kernel block):
+  16 KB now; online after a local game 2 MB of kernel memory free instead of 300 KB. HUD sprites stay in the
+  session heap: the client keeps them by name across servers. At 6 MB: online epsteinisland_hla 4.7 MB in
+  use, c1a0 + changelevel 4.1-4.5 MB, then online 4.4 MB, no blocks in the other heap. Before the server
+  library move a local game at 6 MB had 5.9 MB in use and 21 blocks in the map heap. A load frame over 15 s
+  shows as "main thread is stuck" in dbgcon: wait for the load before restarting.
+- 2026-11-28: **What "other" holds in the session heap** (TEMP malloc tracer, `--wrap=malloc` and the caller's
+  address; `psp_memgraph_dump` prints the graph). Online epsteinisland_hla, 1.37 MB: the menu's TrueType
+  fonts kept whole by stb_truetype 571 KB (FiraSans-Regular.ttf 441 KB, tahoma.ttf 144 KB), mainui objects
+  211 KB and arrays 260 KB, Opus voice decoders and encoder 112 KB, studio atlas slots 40 KB, ME 32 KB, the
+  VRAM allocator 32 KB, newlib's own ~90 KB. The fonts are cut down to the glyphs the game shows
+  (`scripts/psp/subset_fonts.py`, 57 KB and 35 KB): "other" 885 KB, the session heap 480 KB less in use.
+- 2026-11-28: **Temp entities, particles and beams in the map heap** (~750 KB). Freed only before the map heap
+  starts over online and allocated as its first blocks: the same address every time (0x9327300 after each of
+  three new map heaps), so the client library's egon beam and flare pointers, kept until the next InitHUD,
+  still hit valid slots. Session heap in use: online epsteinisland_hla 3.6 MB, fallback_ice_hla_2 3.3 MB,
+  c1a0 + changelevel 3.3-3.5 MB, then online 3.4 MB. The TEMP malloc tracer is out of the build.
+- 2026-11-28: **Session heap 5 MB** (map heap 31 MB). The high-water mark (counted mallocs; room checks not
+  counted, they allocate the block they ask about) gave the real peaks: at 4 MB loading epsteinisland_hla
+  3.95 MB, other loads 3.5-3.85 MB, and blocks went to the map heap (65 in a round; two of them, 1 KB, kept a
+  changelevel's map heap from starting over). The menu's pictures from files moved to the map heap first
+  (given back before every map's load; the menu holds 1.9 MB of the session heap instead of 2.7). At 5 MB a
+  round (epsteinisland_hla, changelevel to fallback_ice_hla_2, the menu, c1a0 + changelevel, online again):
+  3.0-3.6 MB in use, peaks 3.5-3.9 MB (4.8 MB once with the menu pictures read back after the connect, which
+  only happens when there's room), largest free block 1 MB, no block in the other heap, every online map's
+  heap empty and made again, the temp entities at the same address each time.
+- 2026-11-28: **Session heap 4.5 MB** (map heap 31.5 MB). The same round: 3.0-3.5 MB in use, peaks 3.5-3.92 MB,
+  largest free block 668 KB, no block in the other heap, every online map's heap empty and made again, the
+  temp entities at the same address.

@@ -70,8 +70,20 @@ def build(bld):
 	else:
 		install_path = os.path.join(bld.env.SHAREDIR, bld.env.GAMEDIR)
 
+	files = srcdir.ant_glob('**/*', excl=['scripts/**', '.*', '**/*.svg'])
+	relative_to = srcdir
+
+	if bld.env.DEST_OS == 'psp':
+		# the menu's TrueType fonts with only the glyphs the game shows: the font backend
+		# keeps them whole in memory (scripts/psp/subset_fonts.py)
+		pspdir = bld.srcnode.find_dir('scripts/psp/extras')
+		override = pspdir.ant_glob('**/*')
+		names = set(n.path_from(pspdir) for n in override)
+		files = [f for f in files if f.path_from(srcdir) not in names] + override
+		relative_to = [srcdir, pspdir]
+
 	bld(features='zip',
 		name = 'extras.pk3',
-		files = srcdir.ant_glob('**/*', excl=['scripts/**', '.*', '**/*.svg']),
-		relative_to = srcdir,
+		files = files,
+		relative_to = relative_to,
 		install_path = install_path)

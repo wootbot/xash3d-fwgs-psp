@@ -666,6 +666,9 @@ static inline int CL_Active( void ) { return 0; }
 
 void SV_Init( void );
 void SV_Shutdown( const char *finalmsg );
+#if XASH_PSP
+void SV_UnloadProgs( void );
+#endif
 void SV_ShutdownFilter( void );
 void Host_ServerFrame( void );
 qboolean SV_Active( void );

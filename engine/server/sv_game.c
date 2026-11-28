@@ -3123,7 +3123,11 @@ static void SV_AllocStringPool( void )
 	svgame.globals->pStringBase = "";
 #endif // !XASH_64BIT
 
+#if XASH_PSP
+	svgame.stringspool = Mem_AllocPoolExt( "Server Strings", MEM_MAP ); // as the entities
+#else
 	svgame.stringspool = Mem_AllocPool( "Server Strings" );
+#endif
 }
 
 static void SV_FreeStringPool( void )
@@ -5217,7 +5221,13 @@ qboolean SV_LoadProgs( const char *name )
 
 	// fill it in
 	svgame.globals = &gpGlobals;
+#if XASH_PSP
+	// the server's entities (~1.4 MB with the baselines): the map heap, the library is
+	// unloaded before an online map's heap starts over (CL_Connect_f)
+	svgame.mempool = Mem_AllocPoolExt( "Server Edicts Zone", MEM_MAP );
+#else
 	svgame.mempool = Mem_AllocPool( "Server Edicts Zone" );
+#endif
 	svgame.pmove = Mem_Calloc( svgame.mempool, sizeof( *svgame.pmove ));
 
 	svgame.hInstance = COM_LoadLibrary( name, true, false );
@@ -5326,8 +5336,13 @@ qboolean SV_LoadProgs( const char *name )
 	svgame.globals->maxEntities = GI->max_edicts;
 	svgame.globals->maxClients = svs.maxclients;
 	svgame.edicts = Mem_Calloc( svgame.mempool, sizeof( edict_t ) * GI->max_edicts );
+#if XASH_PSP
+	svs.static_entities = Mem_Calloc( svgame.mempool, sizeof( entity_state_t ) * MAX_STATIC_ENTITIES );
+	svs.baselines = Mem_Calloc( svgame.mempool, sizeof( entity_state_t ) * GI->max_edicts );
+#else
 	svs.static_entities = Z_Calloc( sizeof( entity_state_t ) * MAX_STATIC_ENTITIES );
 	svs.baselines = Z_Calloc( sizeof( entity_state_t ) * GI->max_edicts );
+#endif
 	svgame.numEntities = svs.maxclients + 1; // clients + world
 
 	for( int i = 0; i < GI->max_edicts; i++ )

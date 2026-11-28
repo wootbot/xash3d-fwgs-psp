@@ -86,8 +86,11 @@ CL_InitParticles
 */
 void CL_InitParticles( void )
 {
+#if !XASH_PSP
+	// PSP: in the map heap (CL_PSPAllocParticles)
 	cl_particles = Mem_Calloc( cls.mempool, sizeof( particle_t ) * GI->max_particles );
 	CL_ClearParticles ();
+#endif
 
 	// this is used for EF_BRIGHTFIELD
 	for( int i = 0; i < NUMVERTEXNORMALS; i++ )
@@ -353,9 +356,38 @@ CL_InitViewBeams
 */
 void CL_InitViewBeams( void )
 {
+#if !XASH_PSP
+	// PSP: in the map heap (CL_PSPAllocParticles)
 	cl_viewbeams = Mem_Calloc( cls.mempool, sizeof( BEAM ) * GI->max_beams );
 	CL_ClearViewBeams();
+#endif
 }
+
+#if XASH_PSP
+// with the temp entities, see CL_PSPAllocEffects
+void CL_PSPAllocParticles( poolhandle_t pool )
+{
+	if( !cl_particles )
+	{
+		cl_particles = Mem_Calloc( pool, sizeof( particle_t ) * GI->max_particles );
+		CL_ClearParticles();
+	}
+
+	if( !cl_viewbeams )
+	{
+		cl_viewbeams = Mem_Calloc( pool, sizeof( BEAM ) * GI->max_beams );
+		CL_ClearViewBeams();
+	}
+}
+
+void CL_PSPFreeParticles( void )
+{
+	CL_FreeParticles();
+	cl_free_particles = cl_active_particles = cl_active_tracers = NULL;
+	CL_FreeViewBeams();
+	cl_free_beams = cl_active_beams = NULL;
+}
+#endif
 
 /*
 ================

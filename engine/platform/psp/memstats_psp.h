@@ -38,6 +38,7 @@ typedef struct
 	size_t	vram_free;
 	size_t	vram[GUMEM_KINDS];	// VRAM blocks by owner
 	size_t	ram[GUMEM_KINDS];	// textures and palettes that are in RAM (the heap)
+	size_t	ram_map[GUMEM_KINDS];	// the part of ram in the map heap (heap_psp.c)
 } gu_memstats_t;
 
 void GU_MemStats( gu_memstats_t *out );
