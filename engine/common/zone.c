@@ -416,6 +416,10 @@ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char 
 			pool = Mem_FindPool( poolptr ); // it may have moved
 			mem = Mem_RawAllocBig( pool->flags, blocksize );
 		}
+
+		// the world's big blocks: P5 RAM when the heap is in pieces
+		if( mem == NULL && sceKernelGetThreadId() == mem_main_thread )
+			mem = Mod_PSPWorldBigAlloc( blocksize );
 #endif
 
 		if( mem == NULL )

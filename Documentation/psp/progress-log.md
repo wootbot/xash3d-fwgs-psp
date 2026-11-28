@@ -1414,3 +1414,10 @@ on the server with bots), `cmd follownext 0`, `cmd specmode 4` (first person). S
   - Invisible spawned props and enemies: the SevenKewp server sent Xash3D clients no entity numbered
     1365 or more (`Overflowed 36 edicts`, the legacy Steam client's limit). The user's server change gives
     Xash3D the Steam client's 1665; the PSP takes 1665 too now (2048 before, chunks only when used).
+- 2026-11-28: **`fallback_ice_hla_2` didn't load after ~97 minutes of play** (Host_Error "Not enough memory",
+  twice: the retry after freeing everything failed the same way). Its colored lightmap is one 2.23 MB block;
+  in the menu the heap had 28.5 MB free but the largest block was 2008 KB (`psp_heapmap owners`: 7 free
+  blocks of 512 KB or more, 40 small blocks in use between big free ones). P5 RAM was empty. Now a world
+  block of 256 KB or more that the heap can't give (after `Mod_MakeRoomFor`) comes from P5 RAM if 1 MB stays
+  free there (`Mod_PSPWorldBigAlloc`, printed when used). A fresh start loads the map in the heap (connected
+  at 38.6 s); the P5 path itself hasn't run on the PSP yet.

@@ -450,6 +450,25 @@ qboolean Mod_PSPWorldFailTest( void )
 }
 
 /*
+the world's big blocks when the heap has none of that size (Mem_Alloc, after
+Mod_MakeRoomFor): P5 RAM, if 1 MB stays free there for files being read. After a
+long session the heap is in pieces: fallback_ice_hla_2's 2.23 MB colored lightmap
+failed with 28.5 MB free, the largest block 2 MB, P5 RAM empty. Freed as any big
+block (Mem_RawFreeBig knows P5 RAM).
+*/
+void *Mod_PSPWorldBigAlloc( size_t size )
+{
+	if( mod_loading != mod_first || size < 256 * 1024 || !PSP_VolatileHasRoom( size, 1024 * 1024 ))
+		return NULL;
+
+	void *mem = PSP_VolatileAlloc( size );
+
+	if( mem )
+		Con_Printf( "%s: %s of the world in P5 RAM, no block of that size in the heap\n", mod_first->name, Q_memprint( size ));
+	return mem;
+}
+
+/*
 ==================
 Mod_FreeAllAssets
 

@@ -78,6 +78,13 @@ void R_ClearDecals( void )
 		gDecalMaxRegistered = true;
 	}
 	gDecalPermanent = 0;
+
+	// the polygons were left in the pool (and in the map heap) for good
+	for( int i = 0; i < MAX_RENDER_DECALS; i++ )
+	{
+		if( gDecalPool[i].polys )
+			Mem_Free( gDecalPool[i].polys );
+	}
 #endif
 	memset( gDecalPool, 0, sizeof( gDecalPool ));
 	gDecalCount = 0;
