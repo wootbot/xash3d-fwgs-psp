@@ -851,8 +851,11 @@ static void CL_ParseServerData( sizebuf_t *msg, connprotocol_t proto )
 		background = false;
 		clgame.maxEntities = GI->max_edicts + (( cl.maxclients - 1 ) * 15 );
 		clgame.maxEntities = Q_min( clgame.maxEntities, MAX_GOLDSRC_EDICTS );
-#if XASH_PSP // whatever the server's -num_edicts: they only take memory when they're used
-		clgame.maxEntities = BIT( MAX_GOLDSRC_ENTITY_BITS );
+#if XASH_PSP
+		// whatever the server's -num_edicts, as many as the Steam client takes (they only
+		// take memory when they're used, 16 to a chunk): SevenKewp sends a client no more
+		// than it says it has, a number past them is a Host_Error here as there
+		clgame.maxEntities = 1665;
 #endif
 		clgame.maxModels = 512; // ???
 		Q_strncpy( clgame.maptitle, clgame.mapname, sizeof( clgame.maptitle ));

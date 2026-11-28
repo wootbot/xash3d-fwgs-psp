@@ -1399,3 +1399,18 @@ on the server with bots), `cmd follownext 0`, `cmd specmode 4` (first person). S
   studio model used the longest ago (`Mod_PSPFreeTextureSlots`, between frames or while connecting):
   17 models gave theirs back on the join, no slot warnings. A model texture without memory is tried at
   16x16 before the default texture (the user's preference).
+- 2026-11-28: epsteinisland_hla, more of it:
+  - NPCs with other models' textures after running around: `studio_atlas_slots` (atlas page by texture
+    slot) was only cleared for a model's slots when it built its own atlas, models loaded in a game don't;
+    one in a slot of a model freed for room was drawn from that model's page. Cleared when a model
+    texture gets its slot (`gu_atlascheck`, TEMP, found 0 stale of 514 after).
+  - After a map restart 18-20 MB free at the precache instead of 24 (not found what keeps the rest) and
+    no 2.6 MB block for the prop pack's buffer: data and sampled pixels in blocks of their own, the pixels
+    16x16 or 8x8 when there's no block at the size chosen.
+  - A restart after exploring: the prop pack's room check found blocks for its 32 mesh pieces, its 292
+    textures took them, a 329 KB piece failed: Host_Error, kicked to the console. A background model load
+    out of memory is cold again now (setjmp in `Mod_WarmFrom`), tried 10 s later as 1.5 times its cost;
+    `psp_mod_coldfail 1` tests it.
+  - Invisible spawned props and enemies: the SevenKewp server sent Xash3D clients no entity numbered
+    1365 or more (`Overflowed 36 edicts`, the legacy Steam client's limit). The user's server change gives
+    Xash3D the Steam client's 1665; the PSP takes 1665 too now (2048 before, chunks only when used).
