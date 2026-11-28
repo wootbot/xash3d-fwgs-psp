@@ -2286,6 +2286,17 @@ static gl_texture_t *GL_AllocTexture( const char *name, texFlags_t flags )
 	for( i = gl_freeTexture, tex = gl_textures + i; i < gl_numTextures; i++, tex++ )
 		if( !tex->name[0] ) break;
 
+#if XASH_PSP
+	// all taken: idle models give theirs back (a few, a model may have only one)
+	for( int tries = 0; i == gl_numTextures && tries < 16 && gl_numTextures >= ( name[0] == '*' ? MAX_TEXTURES : MAX_TEXTURES - TEXTURES_INTERNAL ); tries++ )
+	{
+		if( !Mod_PSPFreeTextureSlots( ))
+			break;
+		for( i = gl_freeTexture, tex = gl_textures + i; i < gl_numTextures; i++, tex++ )
+			if( !tex->name[0] ) break;
+	}
+#endif
+
 	if( i == gl_numTextures )
 	{
 		if( gl_numTextures >= ( name[0] == '*' ? MAX_TEXTURES : MAX_TEXTURES - TEXTURES_INTERNAL ))

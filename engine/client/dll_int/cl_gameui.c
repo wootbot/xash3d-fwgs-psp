@@ -535,9 +535,55 @@ static void UI_PSPAddImage( int tex )
 	Q_strncpy( ui_images[i].name, ref.dllFuncs.GL_TextureName( tex ), sizeof( ui_images[i].name ));
 }
 
+static qboolean	ui_loading;	// given back for a map's load: not needed until it's in the game
+
+static size_t UI_PSPEvict( int *count )
+{
+	size_t bytes = 0;
+
+	ui_evicted = true;
+	for( int i = 0; i < ui_numimages; i++ )
+	{
+		const size_t size = !Q_strcmp( ref.dllFuncs.GL_TextureName( ui_images[i].tex ), ui_images[i].name ) ? pfnEvictTexture( ui_images[i].tex ) : 0;
+
+		if( size )
+		{
+			bytes += size;
+			( *count )++;
+		}
+	}
+
+	return bytes;
+}
+
+/*
+=========
+UI_PSPEvictImages
+
+before a new map is loaded: they're read again once it's in the game and the menu is up
+(read again while it loads, they'd sit in the middle of it)
+=========
+*/
+void UI_PSPEvictImages( void )
+{
+	int count = 0;
+	size_t bytes;
+
+	ui_loading = true;
+	if( !pfnEvictTexture || ui_evicted )
+		return;
+
+	bytes = UI_PSPEvict( &count );
+	Con_Reportf( "menu images: %d given back for the map's load, %s\n", count, Q_memprint( bytes ));
+}
+
 void UI_PSPImages( void )
 {
-	const qboolean needed = cls.state != ca_active || cls.key_dest == key_menu || UI_IsVisible( );
+	qboolean needed;
+
+	if( cls.state == ca_active || cls.state == ca_disconnected )
+		ui_loading = false;
+	needed = ( cls.state != ca_active && !ui_loading ) || cls.key_dest == key_menu || UI_IsVisible( );
 	size_t bytes = 0;
 	int count = 0;
 
@@ -590,17 +636,7 @@ void UI_PSPImages( void )
 	}
 	else if( !needed && !ui_evicted && host.realtime - ui_needed > 3.0 )
 	{
-		ui_evicted = true;
-		for( int i = 0; i < ui_numimages; i++ )
-		{
-			const size_t size = !Q_strcmp( ref.dllFuncs.GL_TextureName( ui_images[i].tex ), ui_images[i].name ) ? pfnEvictTexture( ui_images[i].tex ) : 0;
-
-			if( size )
-			{
-				bytes += size;
-				count++;
-			}
-		}
+		bytes = UI_PSPEvict( &count );
 		Con_Reportf( "menu images: %d given back while the game runs, %s\n", count, Q_memprint( bytes ));
 	}
 }

@@ -373,6 +373,8 @@ extern ref_instance_t	RI;
 extern gl_globals_t	tr;
 extern qboolean	gu_inframe;
 int Mod_PSPStudioTextureCap( void ); // engine: a cold model loaded without room for its textures
+int Mod_PSPStudioSampledCap( void ); // engine: the pixels of the model being loaded were read point sampled to this size
+qboolean Mod_PSPFreeTextureSlots( void ); // engine: an idle model gives back its textures
 
 extern float		gldepthmin, gldepthmax;
 #define r_numEntities	(tr.draw_list->num_solid_entities + tr.draw_list->num_trans_entities)

@@ -83,7 +83,8 @@ Frame budget at 60 fps (16.7 ms) for the ceiling scene, roughly:
 - [x] Memory in the stress scene: 7 MB left (2026-11-24).
 - [~] Big maps: `deluge_beta_v3` (25 MB) loads and runs, 56-61 fps at its main start depending on the
       monsters about (38 before 2026-11-25), the other 7 tested places 63-188. Left: that start always over
-      60, 192 -1728 (~70), loading time, fragmented memory. Switchable lights switch (rebuilt into the
+      60, 192 -1728 (~70), loading time. `io_hl` (26.8 MB) loads; online, every map change frees all models,
+      sounds and menu pictures first, and a map that still doesn't fit is tried once more. Switchable lights switch (rebuilt into the
       prebuilt pages); animated styles stay frozen there.
       The red tint was a stale GE CLUT in long runs of lightmap draws (CLOAD per draw now, see the progress log).
 - [~] `dis_hl` played through (the user's HLTV replay, `tools/dbg/replay_test.sh`, 2026-11-26): the

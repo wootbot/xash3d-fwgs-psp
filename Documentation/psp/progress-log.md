@@ -1368,3 +1368,34 @@ on the server with bots), `cmd follownext 0`, `cmd specmode 4` (first person). S
   1 MB now. After the fixes: three sessions, no errors, P5 RAM at 5 blocks throughout, one "no memory
   for world polygons" (session 1). `psp_mod_flush 1` (free all models and sprites at the map's start)
   didn't help: 2.2 MB free at the end of the third session against 6.2 in the second, it stays off.
+- 2026-11-27: **`io_hl` out of memory after a long session** (26.8 MB .bsp, 35,774 faces, 17.6 MB of textures):
+  `Mod_LoadLighting` failed at its 2.62 MB colored lightmap lump with 26.9 MB free, the largest block 5.2 MB
+  (~10 hours of uptime, many maps; the menu used 9.9 MB of heap against 5.3 fresh, 2.3 MB of it the last
+  maps' sounds). A fresh start loads it (connected at 25.8 s, ~9.9 MB free in game). Now:
+  - online, before every map's precache, `Mod_FreeAllAssets`: all studio models, the server's sprites (HUD
+    sprites stay), all sound data (`S_FreeAllSoundData`, they come back from the stick) and the menu's
+    pictures (`UI_PSPEvictImages`; read again in the game only when the menu is up). The user's decision:
+    kept assets split the heap for the loads of later maps. Replaces `psp_mod_flush`. Local games free
+    the unlisted studio models only (the server has them).
+  - a world load that runs out of memory anyway goes back to `Mod_LoadMap` (setjmp, `Mod_LoadOutOfMemory`
+    longjmps after freeing the partial map), everything is freed and it's loaded once more; a second
+    failure is the Host_Error as before. `psp_mod_worldfail 1` makes the next map load fail once at its
+    lightmaps, to test it.
+  - On the PSP: `psp_mod_worldfail 1` + join io_hl: failed, 31.07 MB free after the partial map went (31.08
+    before it), loaded again, connected at 31.1 s. Rejoin: 142 models freed (9.2 -> 17.8 MB free), connected
+    at 13.6 s, 10.9 MB free in game. Not reproduced: the 10-hour heap itself.
+- 2026-11-27: **`epsteinisland_hla`: props of the spawn area not drawn.** `memlist 0 epsteinisland` (by
+  allocation site): the map took 16.6 MB (19.2 with headers), 9.1 MB of it in 99,329 water polygons
+  (`SubdividePolygon_r`, the ocean `!mtxwater` in 64 unit cells, one allocation each). Water is cut into
+  256 unit cells now, a surface's polygons in one block: 24.1 MB free at the precache instead of 12.2.
+  The props were one model, `models/epstein/props_v1.mdl` (25.5 MB: 154 props, 2.2 MB of data, 23 MB of
+  pixels of 292 textures), asked for as one buffer every second (`out of memory (24.33 Mb)`). Big files
+  that are mostly pixels are read in parts now (`Mod_AioBig`): header, texture headers, the data, then the
+  pixels point sampled by the AIO thread (32x32 here): 2.6 MB read, it took 2.4 MB. That file had also
+  set `mod_maxfile` to 24 MB, which kept every model's data out of P5 RAM: it counts files that fit only.
+  After joining: 96 models loaded, no waits, 2.2 MB heap free (models fill it, idle ones make room).
+- 2026-11-27: then the view model and props had the default texture: all 2016 texture slots taken while
+  connecting (more models fit at the precache now, the prop pack adds 292). Full slots chill the idle
+  studio model used the longest ago (`Mod_PSPFreeTextureSlots`, between frames or while connecting):
+  17 models gave theirs back on the join, no slot warnings. A model texture without memory is tried at
+  16x16 before the default texture (the user's preference).

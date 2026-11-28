@@ -216,6 +216,16 @@ qboolean PSP_AioOpen( int slot, const char *path );
 void PSP_AioRead( int slot, void *buffer );
 void PSP_AioReadEnds( int slot, void *buffer, int head, int tail );
 void PSP_AioReadRange( int slot, void *buffer, int offset, int size );
+void PSP_AioReadPart( int slot, void *buffer, int offset, int size );
+// an 8-bit image in the file: outwidth x outheight of its pixels (point sampled) into
+// dest, followed by the extra bytes after its pixels (a palette)
+typedef struct
+{
+	int	ofs, width, height;
+	int	outwidth, outheight, extra;
+	byte	*dest;
+} psp_aio_image_t;
+void PSP_AioReadImages( int slot, const psp_aio_image_t *images, int numimages, void *scratch, int scratchsize );
 void PSP_AioReset( int slot );
 qboolean PSP_IsVolatile( const void *ptr );
 void PSP_VolatileInfo( size_t *used, int *blocks, size_t *total );

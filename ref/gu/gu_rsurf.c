@@ -201,6 +201,17 @@ static void BoundPoly( int numverts, float *verts, vec3_t mins, vec3_t maxs )
 	}
 }
 
+#if XASH_PSP
+// an ocean in 64 unit cells was 99000 polygons, 12 MB with their heap headers (epsteinisland_hla):
+// bigger cells, and all polygons of a surface in one block (counted in a first pass). Water is
+// mostly drawn as a scrolled texture (r_water_static), the warp and the waves are coarser.
+#define WARP_CELL_SIZE	256
+static byte *warp_block;
+static size_t warp_size;
+#else
+#define WARP_CELL_SIZE	SUBDIVIDE_SIZE
+#endif
+
 static void SubdividePolygon_r( model_t *loadmodel, msurface_t *warpface, int numverts, float *verts )
 {
 	vec3_t		front[SUBDIVIDE_SIZE], back[SUBDIVIDE_SIZE];
@@ -217,7 +228,7 @@ static void SubdividePolygon_r( model_t *loadmodel, msurface_t *warpface, int nu
 	for( int i = 0; i < 3; i++ )
 	{
 		float m = ( mins[i] + maxs[i] ) * 0.5f;
-		m = SUBDIVIDE_SIZE * floor( m / SUBDIVIDE_SIZE + 0.5f );
+		m = WARP_CELL_SIZE * floor( m / WARP_CELL_SIZE + 0.5f );
 		if( maxs[i] - m < 8 ) continue;
 		if( m - mins[i] < 8 ) continue;
 
@@ -270,7 +281,17 @@ static void SubdividePolygon_r( model_t *loadmodel, msurface_t *warpface, int nu
 		ClearBits( warpface->flags, SURF_DRAWTURB_QUADS );
 
 	// warped polygons have no lightmap vertices
+#if XASH_PSP
+	const size_t size = ALIGN( sizeof( gu_poly_t ) + numverts * sizeof( gu_vert_t ), 8 );
+
+	warp_size += size;
+	if( !warp_block )
+		return; // counting
+
+	gu_poly_t *poly = (gu_poly_t *)( warp_block + warp_size - size );
+#else
 	gu_poly_t *poly = Mem_Calloc( loadmodel->mempool, sizeof( gu_poly_t ) + numverts * sizeof( gu_vert_t ));
+#endif
 	poly->next = GU_POLYS( warpface );
 	poly->flags = warpface->flags;
 	poly->lmscale[0] = poly->lmscale[1] = 1.0f;
@@ -345,7 +366,23 @@ void GL_SubdivideSurface( model_t *loadmodel, msurface_t *fa )
 	SetBits( fa->flags, SURF_DRAWTURB_QUADS ); // predict state
 
 	// do subdivide
+#if XASH_PSP
+	vec3_t	copy[SUBDIVIDE_SIZE];
+
+	// the first pass only counts the bytes (the recursion writes into the vertices)
+	memcpy( copy, verts, fa->numedges * sizeof( vec3_t ));
+	warp_block = NULL;
+	warp_size = 0;
+	SubdividePolygon_r( loadmodel, fa, fa->numedges, copy[0] );
+
+	warp_block = Mem_Calloc( loadmodel->mempool, warp_size );
+	warp_size = 0;
+	SetBits( fa->flags, SURF_DRAWTURB_QUADS );
 	SubdividePolygon_r( loadmodel, fa, fa->numedges, verts[0] );
+	warp_block = NULL;
+#else
+	SubdividePolygon_r( loadmodel, fa, fa->numedges, verts[0] );
+#endif
 }
 
 #if XASH_PSP

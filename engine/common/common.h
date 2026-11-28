@@ -408,6 +408,7 @@ void Mem_Stats_f( void );
 // Returns true if an allocation was skipped since the last call
 qboolean Mem_SetSoftFail( qboolean enable );
 void Mod_LoadOutOfMemory( const char *func, size_t size, const char *filename, int fileline );
+qboolean Mod_PSPWorldFailTest( void );
 qboolean Mod_MakeRoomFor( size_t size );
 qboolean Mod_FreeIdleModel( void );
 void Mod_AbortBmodelLoad( void );

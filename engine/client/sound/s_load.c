@@ -446,6 +446,42 @@ static void S_LoadCancel( void )
 	S_StreamShutdown();
 }
 
+/*
+=================
+S_FreeAllSoundData
+
+before a new map is loaded: the sounds of the last ones come back from the stick
+when they're played again. Kept, they split the heap the map loads into (a long
+session left 2.3 MB of them between its free blocks)
+=================
+*/
+size_t S_FreeAllSoundData( void )
+{
+	size_t freed = 0;
+
+	if( !snd.initialized )
+		return 0;
+
+	S_StopAllSounds( true );
+	S_LoadCancel();
+	S_PaintSync(); // the Media Engine may be mixing them
+
+	for( int i = 1; i < s_numSfx; i++ )
+	{
+		sfx_t *sfx = S_KnownSfx( i );
+
+		if( !sfx->cache || !sfx->name[0] )
+			continue;
+
+		freed += sfx->cache->size;
+		FS_FreeSound( sfx->cache );
+		sfx->cache = NULL;
+	}
+	vox_kept_bytes = 0;
+
+	return freed;
+}
+
 // the next one in the queue
 static void S_LoadNext( void )
 {

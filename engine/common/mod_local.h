@@ -312,6 +312,8 @@ typedef struct
 qboolean Mod_StudioSplitPlan( const char *name, const studiohdr_t *hdr, size_t length, mod_studiosplit_t *plan );
 void *Mod_StudioSplit( model_t *mod, const byte *file, size_t length );
 int Mod_PSPStudioTextureCap( void );
+int Mod_PSPStudioSampledCap( void );
+qboolean Mod_PSPFreeTextureSlots( void );
 void Mod_StudioAnimsDetach( model_t *mod );
 void Mod_UseSequence( model_t *mod, int seq );
 void Mod_LoadAnims( void );

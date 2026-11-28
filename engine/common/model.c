@@ -45,7 +45,8 @@ CVAR_DEFINE_AUTO( r_showhull, "0", 0, "draw collision hulls 1-3" );
 CVAR_DEFINE_AUTO( r_allow_wad3_luma, "0", FCVAR_LATCH|FCVAR_ARCHIVE, "allow usage of luma textures in wad3 (tilde textures)" );
 #if XASH_PSP
 static CVAR_DEFINE_AUTO( psp_mod_tinytest, "0", 0, "test: cold studio models load with 16x16 textures, 1: their own 10 s later, 2: not" );
-static CVAR_DEFINE_AUTO( psp_mod_flush, "0", 0, "before a map's precache, free all studio models and the server's sprites, not only the ones it doesn't list" );
+static CVAR_DEFINE_AUTO( psp_mod_worldfail, "0", 0, "debugging: the next map load runs out of memory once at its lightmaps (Mod_LoadMap tries again)" );
+static CVAR_DEFINE_AUTO( psp_mod_coldfail, "0", 0, "debugging: the next studio model loaded in the background runs out of memory once, after its textures and meshes (cold again)" );
 #endif
 
 /*
@@ -238,7 +239,8 @@ void Mod_Init( void )
 #if XASH_PSP
 	Cmd_AddCommand( "psp_anims", Mod_AnimsInfo_f, "studio model animations that are loaded" );
 	Cvar_RegisterVariable( &psp_mod_tinytest );
-	Cvar_RegisterVariable( &psp_mod_flush );
+	Cvar_RegisterVariable( &psp_mod_worldfail );
+	Cvar_RegisterVariable( &psp_mod_coldfail );
 #endif
 
 	Mod_ResetStudioAPI ();
@@ -358,11 +360,27 @@ Loads a model into the cache
 // a map or a model too big for the PSP's memory: drop it and go back to the
 // menu (Host_Error), not out of the game. Called by Mem_OutOfMemory.
 static model_t *mod_loading;
+static jmp_buf *mod_world_retry; // the world's load, once (Mod_LoadMap)
+static jmp_buf *mod_cold_retry; // a cold model's load (Mod_WarmFrom): cold again, not a Host_Error
 static byte *mod_loading_buf;
 static poolhandle_t mod_images_pool, mod_saved_imagepool; // Mod_WarmFrom
 static qboolean mod_tinytex; // the model being loaded gets 16x16 textures
+static int mod_sampledcap; // the pixels of the model being loaded were read point sampled to this (Mod_AioBig)
 
 #define MOD_TINY_SIZE	16
+
+/*
+==================
+Mod_PSPStudioSampledCap
+
+for the renderer: the pixels of the model being loaded are at most this wide and high
+(point sampled from the file's), the texture headers keep the file's sizes; 0: theirs
+==================
+*/
+int Mod_PSPStudioSampledCap( void )
+{
+	return mod_sampledcap;
+}
 
 /*
 ==================
@@ -398,11 +416,71 @@ void Mod_LoadOutOfMemory( const char *func, size_t size, const char *filename, i
 	Q_strncpy( name, mod->name, sizeof( name ));
 	Con_Printf( S_ERROR "%s: out of memory (alloc size %s at %s:%i) loading %s\n", func, Q_memprint( size ), filename, fileline, name );
 
+	// a model loaded in the background: Mod_WarmFrom makes it cold again
+	if( mod_cold_retry && mod != mod_first )
+	{
+		jmp_buf *retry = mod_cold_retry;
+
+		mod_cold_retry = NULL;
+		longjmp( *retry, 1 );
+	}
+
 	Mod_AbortBmodelLoad();
 	Mod_FreeModel( mod );
 	if( mod_loading_buf )
 		Mem_Free( mod_loading_buf );
+
+	// the world: once more after everything else went (Mod_LoadMap)
+	if( mod == mod_first && mod_world_retry )
+		longjmp( *mod_world_retry, 1 );
+
 	Host_Error( "Not enough memory to load %s\n", name );
+}
+
+static void Mod_AioCancel( void );
+
+// psp_mod_worldfail: true once
+qboolean Mod_PSPWorldFailTest( void )
+{
+	if( mod_loading != mod_first || !psp_mod_worldfail.value )
+		return false;
+
+	Cvar_DirectSet( &psp_mod_worldfail, "0" );
+	return true;
+}
+
+/*
+==================
+Mod_FreeAllAssets
+
+all the studio models and the server's sprites, the sounds and the menu's pictures:
+before each map's precache online (Mod_FreeUnlisted), and before a map is tried
+again after it didn't fit (Mod_LoadMap; io_hl after a long session failed at its
+2.6 MB lightmap lump with 26.9 MB free, the largest block 5.2 MB). The precache
+loads the models again. Not in a local game: the server has them
+==================
+*/
+static void Mod_FreeAllAssets( void )
+{
+	const size_t before = PSP_HeapFree();
+	int freed = 0;
+
+	Mod_AioCancel();
+	for( int i = 1; i < mod_numknown; i++ )
+	{
+		model_t *mod = Mod_Known( i );
+
+		if(( mod->type == mod_studio || ( mod->type == mod_sprite && !FBitSet( mod->flags, MODEL_CLIENT ))) && mod->mempool )
+		{
+			Mod_FreeModel( mod );
+			freed++;
+		}
+	}
+	Mem_EmptyPool( com_studiocache );
+	S_FreeAllSoundData();
+	UI_PSPEvictImages();
+
+	Con_Printf( "%s: %d models freed, %s free (%s before)\n", __func__, freed, Q_memprint( PSP_HeapFree( )), Q_memprint( before ));
 }
 #endif
 
@@ -457,6 +535,12 @@ static model_t *Mod_LoadMap( model_t *mod, file_t *f, fs_offset_t length, qboole
 {
 	qboolean loaded, loaded2 = false;
 	char name[MAX_QPATH];
+#if XASH_PSP
+	char modname[MAX_QPATH];
+	jmp_buf retry;
+
+	Q_strncpy( modname, mod->name, sizeof( modname ));
+#endif
 
 	Q_strncpy( name, mod->name, sizeof( name ));
 	COM_FixSlashes( name );
@@ -465,6 +549,27 @@ static model_t *Mod_LoadMap( model_t *mod, file_t *f, fs_offset_t length, qboole
 	mod->type = mod_bad;
 
 #if XASH_PSP
+	// the world out of memory: Mod_LoadOutOfMemory freed what it had and closed the file
+	mod_world_retry = NULL;
+	if( mod == mod_first && world.loading && !SV_Active( ) && !Host_IsDedicated( ))
+	{
+		if( setjmp( retry ))
+		{
+			mod_world_retry = NULL;
+			Con_Printf( "%s: out of memory, everything else is freed for it\n", modname );
+			Mod_FreeAllAssets();
+
+			Q_strncpy( mod->name, modname, sizeof( mod->name ));
+			f = Mod_OpenMap( modname, &length );
+			if( !f )
+				Host_Error( "Not enough memory to load %s\n", modname );
+			Con_Reportf( "loading %s again\n", mod->name );
+			mod->needload = NL_PRESENT;
+			mod->type = mod_bad;
+		}
+		else mod_world_retry = &retry;
+	}
+
 	mod_loading = mod;
 	mod_loading_buf = NULL;
 #endif
@@ -485,6 +590,7 @@ static model_t *Mod_LoadMap( model_t *mod, file_t *f, fs_offset_t length, qboole
 
 #if XASH_PSP
 	mod_loading = NULL;
+	mod_world_retry = NULL;
 #endif
 
 	if( !loaded || !loaded2 )
@@ -544,6 +650,11 @@ client library. Loading and freeing is only done between two frames (Mod_LoadCol
 #define MOD_TINY_BLOCK	( 32 * 1024 )	// in one piece for 16x16 textures
 #define MOD_TINY_RETRY	10.0f	// drawn with them: its real ones are tried again after that
 #define MOD_VOLATILE_RESERVE	( 1024 * 1024 )	// of P5 RAM, for the short-lived buffers (files being read, level changes)
+#define MOD_MAX_TEXTURES	1024	// MAXSTUDIOSKINS is 256, server prop packs have more (292)
+#define MOD_BIG_FILE	( 3 * 1024 * 1024 )	// from that size on, when the pixels are most of it
+#define MOD_BIG_PIXELS	( 512 * 1024 )
+#define MOD_BIG_SCRATCH	( 64 * 1024 )	// textures up to 256x256 in one read, larger ones a row at a time
+#define MOD_HUGE_FILE	( 8 * 1024 * 1024 )	// a buffer for all of it is never tried again
 static size_t mod_maxfile;	// the biggest model file read: its buffer must fit into P5 RAM besides models kept there
 
 // studio models don't use numleafs (here: when it was last used), numplanes
@@ -761,14 +872,21 @@ static qboolean Mod_KeepCold( model_t *mod, const char *name, file_t **f )
 	fs_offset_t filesize;
 	int bodies;
 
-	// players' own models are drawn with whatever there is
-	if( !mod_reserve || PSP_HeapFree() >= mod_reserve + 2 * 1024 * 1024 || !Q_strnicmp( name, "models/player", 13 ) || Q_stricmp( COM_FileExtension( name ), "mdl" ))
+	// players' own models are drawn with whatever there is; local games load all (mod_reserve is 0 then)
+	if( SV_Active() || !Q_strnicmp( name, "models/player", 13 ) || Q_stricmp( COM_FileExtension( name ), "mdl" ))
 		return false;
 
 	if( !Mod_StudioHeader( name, &hdr, &filesize, &bodies, f ))
 		return false;
 
-	if( PSP_HeapFree() >= mod_reserve + Mod_StudioCost( &hdr, filesize ))
+	// a file that's mostly pixels is only read in parts (Mod_AioBig), all of it may not fit
+	const qboolean big = filesize >= MOD_BIG_FILE && hdr.numtextures > 0 && hdr.texturedataindex > 0
+		&& hdr.texturedataindex <= filesize / 2;
+
+	if( !big && ( !mod_reserve || PSP_HeapFree() >= mod_reserve + 2 * 1024 * 1024 ))
+		return false;
+
+	if( !big && PSP_HeapFree() >= mod_reserve + Mod_StudioCost( &hdr, filesize ))
 		return false;
 
 	mod->type = mod_studio;
@@ -966,6 +1084,46 @@ a sound needs room: false if no model can go. Also while connecting: a rejoin of
 the same map keeps its models, a heap in pieces had no 256 KB block for the sky
 ==================
 */
+/*
+==================
+Mod_PSPFreeTextureSlots
+
+for the renderer, all its texture slots are taken (epsteinisland_hla: 2016 with a prop
+pack of 292 textures, the view model and props got the default texture): the idle studio
+model that wasn't used for the longest time gives back its textures. Not the one being
+loaded, not players. Only between frames (Mod_LoadCold) and while connecting, nothing
+is being drawn then
+==================
+*/
+static qboolean mod_coldstep;
+
+qboolean Mod_PSPFreeTextureSlots( void )
+{
+	const int idle = host.realtime * 10 - MOD_IDLE_TIME * 10;
+	model_t *oldest = NULL;
+
+	if(( !mod_coldstep && ( cls.state < ca_connected || cls.state >= ca_active )) || SV_Active( ))
+		return false;
+
+	for( int i = 1; i < mod_numknown; i++ )
+	{
+		model_t *mod = Mod_Known( i );
+
+		if( mod == mod_loading || mod->type != mod_studio || !mod->cache.data || mod->numtextures
+			|| !Q_strnicmp( mod->name, "models/player", 13 ) || mod->numleafs > idle )
+			continue;
+		if( !oldest || mod->numleafs < oldest->numleafs )
+			oldest = mod;
+	}
+
+	if( !oldest )
+		return false;
+
+	Con_Reportf( "%s: %s\n", __func__, oldest->name );
+	Mod_Chill( oldest );
+	return true;
+}
+
 qboolean Mod_FreeIdleModel( void )
 {
 	if( mod_loading || cls.state < ca_connected || cls.state > ca_active || SV_Active( ))
@@ -1027,7 +1185,7 @@ static size_t Mod_StudioLargestTexture( const studiohdr_t *hdr, fs_offset_t leng
 		length = texsize;
 	}
 
-	if( hdr->numtextures <= 0 || hdr->numtextures > MAXSTUDIOSKINS || hdr->textureindex < (int)sizeof( *hdr )
+	if( hdr->numtextures <= 0 || hdr->numtextures > MOD_MAX_TEXTURES || hdr->textureindex < (int)sizeof( *hdr )
 		|| (fs_offset_t)hdr->textureindex + hdr->numtextures * (fs_offset_t)sizeof( mstudiotexture_t ) > length )
 		return 0;
 
@@ -1039,6 +1197,10 @@ static size_t Mod_StudioLargestTexture( const studiohdr_t *hdr, fs_offset_t leng
 			return 0;
 		largest = Q_max( largest, (size_t)ptexture[i].width * ptexture[i].height );
 	}
+
+	// read point sampled (Mod_AioBig): no larger than that
+	if( mod_sampledcap > 0 )
+		largest = Q_min( largest, (size_t)mod_sampledcap * mod_sampledcap );
 
 	int limit = bound( 8, (int)Cvar_VariableValue( "gu_texture_maxsize" ), 512 );
 
@@ -1058,6 +1220,9 @@ static size_t Mod_StudioLargestTexture( const studiohdr_t *hdr, fs_offset_t leng
 		}
 		limit = Q_min( limit, size );
 	}
+
+	if( mod_sampledcap > 0 )
+		limit = Q_min( limit, mod_sampledcap );
 
 	for( int i = 0; i < hdr->numtextures; i++ )
 	{
@@ -1251,15 +1416,43 @@ static void Mod_WarmFrom( model_t *mod, byte *buf, fs_offset_t length, byte *all
 		host.imagepool = mod_images_pool;
 	}
 
+	// out of memory in the middle (epsteinisland_hla after a restart: a mesh piece of
+	// the prop pack found no block once its 292 textures took the room the blocks were
+	// checked in): cold again, tried later as if it took half as much more. Not a
+	// Host_Error, the room it needs may come
+	jmp_buf retry;
+
+	if( setjmp( retry ))
+	{
+		Mod_StudioPoolFlags( 0 );
+		Mod_StudioTexFile( NULL, 0 );
+		Mod_RestoreImagePool();
+		mod_loading = NULL;
+		mod_loading_buf = NULL; // the caller's
+		mod_tinytex = false;
+		Mod_Chill( mod );
+		mod->numvertexes = Q_max( mod->numvertexes, (int)(( cost + cost / 2 ) >> 10 ));
+		mod->numplanes = host.realtime + MOD_TINY_RETRY;
+		Con_Printf( S_WARN "%s didn't fit after all, tried again later\n", mod->name );
+		return;
+	}
+	mod_cold_retry = &retry;
+
 	Mod_StudioTexFile( texfile, texsize );
 	Mod_StudioPoolFlags( poolflags );
 	Mod_LoadStudioModel( mod, buf, length, &loaded );
+	if( psp_mod_coldfail.value && mod->type == mod_studio )
+	{
+		Cvar_DirectSet( &psp_mod_coldfail, "0" );
+		Mod_LoadOutOfMemory( __func__, 0, __FILE__, __LINE__ );
+	}
 	Mod_StudioPoolFlags( 0 );
 	Mod_StudioTexFile( NULL, 0 );
 	if( loaded )
 		loaded = ref.dllFuncs.Mod_ProcessRenderData( mod, true, buf, length );
 	else mod->cache.data = NULL;
 	Mod_StudioAnimsDetach( mod );
+	mod_cold_retry = NULL;
 
 	Mod_RestoreImagePool();
 
@@ -1320,7 +1513,30 @@ static struct
 	int	size;
 	byte	*texbuffer;	// its T.mdl
 	qboolean	texfile;	// that's being read
+
+	// a file with more pixels than fit (Mod_AioBig)
+	int	big;		// MOD_BIG_
+	byte	*part;		// its header, then its textures' headers
+	psp_aio_image_t *images;
+	byte	*scratch;
+	byte	*pixels;	// the sampled ones, a block of their own
+	int	numimages;
+	int	dataofs;	// its texturedataindex
+	int	sampled;	// the pixels are no larger than that
 } mod_aio;
+
+/*
+A big model file is mostly its texture pixels (studiomdl writes them last): a prop pack
+of 154 props, 2.2 MB without the 23 MB of its 292 textures' pixels, was asked for as one
+buffer every second and never loaded. Such files are read in parts: the header, the
+textures' headers, everything before the pixels, then the pixels point sampled to a size
+that keeps them under MOD_BIG_PIXELS (the renderer cuts textures of a model with many of
+them to 32x32 on big maps anyway, R_StudioLimitTextures). The texture headers keep the
+file's sizes (the meshes' coordinates are scaled by them): Mod_PSPStudioSampledCap tells
+the renderer the pixels are smaller.
+*/
+
+enum { MOD_BIG_NONE = 0, MOD_BIG_HEADER, MOD_BIG_TEXTURES, MOD_BIG_HEAD, MOD_BIG_IMAGES, MOD_BIG_WHOLE };
 
 static void Mod_AioCancel( void )
 {
@@ -1333,8 +1549,187 @@ static void Mod_AioCancel( void )
 	}
 	if( mod_aio.texbuffer )
 		Mem_Free( mod_aio.texbuffer );
+	if( mod_aio.part )
+		Mem_Free( mod_aio.part );
+	if( mod_aio.images )
+		Mem_Free( mod_aio.images );
+	if( mod_aio.scratch )
+		Mem_Free( mod_aio.scratch );
+	if( mod_aio.pixels )
+		Mem_Free( mod_aio.pixels );
 	Mod_StudioTexFile( NULL, 0 );
 	memset( &mod_aio, 0, sizeof( mod_aio ));
+}
+
+static byte *Mod_AioAlloc( size_t size )
+{
+	Mem_SetSoftFail( true );
+	byte *p = Mem_Malloc( host.volatilepool, size + 128 );
+	Mem_SetSoftFail( false );
+	return p;
+}
+
+/*
+==================
+Mod_AioBig
+
+PSP_AIO_OPEN of the models' file: the next part of a big one. 1: being read,
+0: not a big one (all of it at once), -1: not now
+==================
+*/
+static int Mod_AioBig( model_t *mod )
+{
+	const int size = PSP_AioSize( PSP_AIO_MODELS );
+
+	switch( mod_aio.big )
+	{
+	case MOD_BIG_NONE:
+		if( mod_aio.texfile || size < MOD_BIG_FILE )
+			return 0;
+		if( !( mod_aio.part = Mod_AioAlloc( sizeof( studiohdr_t ))))
+			return -1;
+		mod_aio.big = MOD_BIG_HEADER;
+		PSP_AioReadPart( PSP_AIO_MODELS, MOD_ALIGNED( mod_aio.part ), 0, sizeof( studiohdr_t ));
+		return 1;
+	case MOD_BIG_HEADER:
+		{
+			const studiohdr_t *hdr = (const studiohdr_t *)MOD_ALIGNED( mod_aio.part );
+			const int ofs = hdr->textureindex, num = hdr->numtextures, data = hdr->texturedataindex;
+
+			mod_aio.big = MOD_BIG_WHOLE;
+			if( hdr->ident != IDSTUDIOHEADER || hdr->version != STUDIO_VERSION || num <= 0 || num > MOD_MAX_TEXTURES
+				|| ofs < (int)sizeof( *hdr ) || data < ofs + num * (int)sizeof( mstudiotexture_t ) || ( data & 3 )
+				|| data > size / 2 )
+				return 0; // not one with its pixels last
+
+			Mem_Free( mod_aio.part );
+			if( !( mod_aio.part = Mod_AioAlloc( num * sizeof( mstudiotexture_t ))))
+				return -1;
+			mod_aio.numimages = num;
+			mod_aio.dataofs = data;
+			mod_aio.big = MOD_BIG_TEXTURES;
+			PSP_AioReadPart( PSP_AIO_MODELS, MOD_ALIGNED( mod_aio.part ), ofs, num * sizeof( mstudiotexture_t ));
+		}
+		return 1;
+	case MOD_BIG_TEXTURES:
+		{
+			const mstudiotexture_t *ptexture = (const mstudiotexture_t *)MOD_ALIGNED( mod_aio.part );
+			const int num = mod_aio.numimages, data = mod_aio.dataofs;
+			int cap, total = data;
+
+			mod_aio.big = MOD_BIG_WHOLE;
+			for( int i = 0; i < num; i++ )
+			{
+				const mstudiotexture_t *t = &ptexture[i];
+
+				// players' colors need all of their pixels
+				if( t->width <= 0 || t->height <= 0 || t->width > MOD_BIG_SCRATCH || t->height > 4096 || t->index < data
+					|| (int64_t)t->index + (int64_t)t->width * t->height + 768 > size
+					|| !Q_strnicmp( t->name, "DM_Base", 7 ) || !Q_strnicmp( t->name, "remap", 5 ))
+					return 0;
+			}
+
+			for( cap = 256; cap > 8; cap >>= 1 )
+			{
+				size_t pixels = 0;
+
+				for( int i = 0; i < num; i++ )
+					pixels += Q_min( ptexture[i].width, cap ) * Q_min( ptexture[i].height, cap );
+				if( pixels <= MOD_BIG_PIXELS )
+					break;
+			}
+
+			// the data and the pixels in blocks of their own: a rejoin found no 2.6 MB one
+			// for both (6 MB free, the largest 1.6 MB, P5 RAM 2.64 MB free). Pixels of 16x16
+			// or less when there's no block for them, not the default texture
+			mod_aio.buffer = Mod_AioAlloc( data );
+			mod_aio.images = (psp_aio_image_t *)Mod_AioAlloc( num * sizeof( *mod_aio.images ));
+			mod_aio.scratch = Mod_AioAlloc( MOD_BIG_SCRATCH );
+			if( !mod_aio.buffer || !mod_aio.images || !mod_aio.scratch )
+				return -1;
+
+			for( ; cap >= 8; cap >>= 1 )
+			{
+				size_t pixels = 0;
+
+				for( int i = 0; i < num; i++ )
+					pixels += ALIGN( Q_min( ptexture[i].width, cap ) * Q_min( ptexture[i].height, cap ) + 768, 4 );
+				if(( mod_aio.pixels = Mod_AioAlloc( pixels )))
+				{
+					total = data + pixels;
+					break;
+				}
+			}
+			if( !mod_aio.pixels )
+				return -1;
+
+			mod_maxfile = Q_max( mod_maxfile, (size_t)data + 4096 );
+			mod_aio.size = total;
+			mod_aio.sampled = cap;
+			mod_aio.big = MOD_BIG_HEAD;
+			PSP_AioReadPart( PSP_AIO_MODELS, MOD_ALIGNED( mod_aio.buffer ), 0, data );
+		}
+		return 1;
+	case MOD_BIG_HEAD:
+		{
+			byte *buf = MOD_ALIGNED( mod_aio.buffer );
+			const mstudiotexture_t *ptexture = (const mstudiotexture_t *)MOD_ALIGNED( mod_aio.part );
+			const int cap = mod_aio.sampled;
+			byte *pixels = MOD_ALIGNED( mod_aio.pixels );
+			int ofs = 0;
+
+			for( int i = 0; i < mod_aio.numimages; i++ )
+			{
+				psp_aio_image_t *im = &mod_aio.images[i];
+
+				im->ofs = ptexture[i].index;
+				im->width = ptexture[i].width;
+				im->height = ptexture[i].height;
+				im->outwidth = Q_min( im->width, cap );
+				im->outheight = Q_min( im->height, cap );
+				im->extra = 768;
+				im->dest = pixels + ofs;
+				ofs += ALIGN( im->outwidth * im->outheight + 768, 4 );
+			}
+
+			mod_aio.big = MOD_BIG_IMAGES;
+			PSP_AioReadImages( PSP_AIO_MODELS, mod_aio.images, mod_aio.numimages, MOD_ALIGNED( mod_aio.scratch ), MOD_BIG_SCRATCH );
+		}
+		return 1;
+	}
+
+	return 0;
+}
+
+// the big file's parts are read: its textures point to their sampled pixels, then it's loaded
+static void Mod_AioBigDone( model_t *mod )
+{
+	byte *buf = MOD_ALIGNED( mod_aio.buffer );
+	studiohdr_t *hdr = (studiohdr_t *)buf;
+	const size_t texsize = mod_aio.numimages * sizeof( mstudiotexture_t );
+	mstudiotexture_t *ptexture = (mstudiotexture_t *)( buf + hdr->textureindex );
+
+	// the headers were read twice: the same?
+	if( hdr->numtextures != mod_aio.numimages || hdr->texturedataindex != mod_aio.dataofs
+		|| hdr->textureindex < (int)sizeof( *hdr ) || hdr->textureindex + texsize > (size_t)mod_aio.dataofs
+		|| memcmp( ptexture, MOD_ALIGNED( mod_aio.part ), texsize ))
+	{
+		mod->numplanes = -1;
+		return;
+	}
+
+	// the pixels are in a block of their own: their offsets from the header point there
+	// (Mod_LoadStudioModel reads nothing else past the data, the renderer the pixels by
+	// the offsets only)
+	for( int i = 0; i < mod_aio.numimages; i++ )
+		ptexture[i].index = (int)( mod_aio.images[i].dest - buf );
+	hdr->length = mod_aio.size;
+
+	Con_Reportf( "%s: %s of its %s read, textures up to %dx%d\n", mod->name, Q_memprint( mod_aio.size ),
+		Q_memprint( PSP_AioSize( PSP_AIO_MODELS )), mod_aio.sampled, mod_aio.sampled );
+	mod_sampledcap = mod_aio.sampled;
+	Mod_WarmFrom( mod, buf, mod_aio.size, mod_aio.buffer, NULL, 0 );
+	mod_sampledcap = 0;
 }
 
 // a model without textures has them in its T.mdl: that's next
@@ -1371,7 +1766,16 @@ the models that were asked for, between two frames: the file is read in the
 background, the main thread only loads it (Mod_WarmFrom)
 ==================
 */
+static void Mod_LoadColdStep( void );
+
 void Mod_LoadCold( void )
+{
+	mod_coldstep = true;
+	Mod_LoadColdStep();
+	mod_coldstep = false;
+}
+
+static void Mod_LoadColdStep( void )
 {
 	model_t *mod = mod_aio.mod;
 
@@ -1414,18 +1818,29 @@ void Mod_LoadCold( void )
 		{
 			const int size = PSP_AioSize( PSP_AIO_MODELS );
 			byte *buffer = NULL;
+			const int big = Mod_AioBig( mod );
+
+			if( big > 0 )
+				return;
+			if( big < 0 )
+			{
+				mod->numplanes = host.realtime + MOD_RETRY_TIME + 1.0f;
+				break;
+			}
 
 			if( size > 0 )
 			{
-				Mem_SetSoftFail( true );
-				buffer = Mem_Malloc( host.volatilepool, size + 128 );
-				Mem_SetSoftFail( false );
-				mod_maxfile = Q_max( mod_maxfile, (size_t)size + 4096 );
+				buffer = Mod_AioAlloc( size );
+				// what has to fit into P5 RAM besides the models there: not files that didn't
+				if( buffer )
+					mod_maxfile = Q_max( mod_maxfile, (size_t)size + 4096 );
 			}
 
 			if( !buffer )
 			{
-				mod->numplanes = size > 0 ? host.realtime + MOD_RETRY_TIME + 1.0f : -1;
+				if( size > MOD_HUGE_FILE )
+					Con_Printf( S_WARN "%s is too big to load (%s)\n", mod->name, Q_memprint( size ));
+				mod->numplanes = size > 0 && size <= MOD_HUGE_FILE ? host.realtime + MOD_RETRY_TIME + 1.0f : -1;
 				break;
 			}
 
@@ -1436,6 +1851,11 @@ void Mod_LoadCold( void )
 		}
 		return;
 	case PSP_AIO_DONE:
+		if( mod_aio.big == MOD_BIG_IMAGES )
+		{
+			Mod_AioBigDone( mod );
+			break;
+		}
 		if( !mod_aio.texfile )
 		{
 			mod_aio.size = PSP_AioSize( PSP_AIO_MODELS );
@@ -1500,34 +1920,31 @@ qboolean Mod_Use( model_t *mod )
 ==================
 Mod_FreeUnlisted
 
-studio models of the last map that the next one doesn't have, before it's loaded.
-psp_mod_flush: all of them and the server's sprites, the precache loads them again in
-one go: a rejoin of the same map kept them where the last game left them, between its
-free blocks (the third game on dis_hl had 5 MB free, the largest block 128 KB)
+before a map's precache. Online all the assets go (Mod_FreeAllAssets) and are
+loaded again: kept, they stay where the last games left them, between free blocks,
+and the heap gets in pieces over a session (io_hl after ~10 hours: 26.9 MB free, the
+largest block 5.2 MB; the third game on dis_hl: 5 MB free, the largest 128 KB). In a
+local game the server has the models: only the studio models the map doesn't list
 ==================
 */
 void Mod_FreeUnlisted( qboolean (*listed)( const char *name ))
 {
-	const qboolean flush = psp_mod_flush.value != 0.0f;
-	int freed = 0;
-
 	mod_numrequests = 0;
-	Mod_AioCancel();
 
+	if( !SV_Active( ))
+	{
+		Mod_FreeAllAssets();
+		return;
+	}
+
+	Mod_AioCancel();
 	for( int i = 1; i < mod_numknown; i++ )
 	{
 		model_t *mod = Mod_Known( i );
 
-		if(( mod->type == mod_studio && mod->mempool && ( flush || !listed( mod->name )))
-			|| ( flush && mod->type == mod_sprite && mod->mempool && !FBitSet( mod->flags, MODEL_CLIENT )))
-		{
+		if( mod->type == mod_studio && mod->mempool && !listed( mod->name ))
 			Mod_FreeModel( mod );
-			freed++;
-		}
 	}
-
-	if( flush )
-		Con_Reportf( "%s: %d models freed, %s free\n", __func__, freed, Q_memprint( PSP_HeapFree( )));
 }
 #endif
 
@@ -1776,6 +2193,17 @@ model_t *Mod_LoadWorld( const char *name, qboolean preload )
 
 	// free sequence files on studiomodels
 	Mod_PurgeStudioCache();
+
+#if XASH_PSP && !XASH_DEDICATED
+	// what the last maps left in the heap would split the room for this one
+	if( !Host_IsDedicated( ))
+	{
+		const size_t sounds = S_FreeAllSoundData();
+
+		UI_PSPEvictImages();
+		Con_Reportf( "%s: sounds freed, %s; %s free\n", __func__, Q_memprint( sounds ), Q_memprint( PSP_HeapFree( )));
+	}
+#endif
 
 	// load the newmap
 	world.loading = true;

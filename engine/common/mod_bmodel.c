@@ -4519,6 +4519,11 @@ static void Mod_LoadLighting( model_t *mod, dbspmodel_t *bmod )
 	if( !bmod->lightdatasize )
 		return;
 
+#if XASH_PSP
+	if( Mod_PSPWorldFailTest( ))
+		Mod_LoadOutOfMemory( __func__, bmod->lightdatasize, __FILE__, __LINE__ );
+#endif
+
 	switch( bmod->lightmap_samples )
 	{
 	case 1:

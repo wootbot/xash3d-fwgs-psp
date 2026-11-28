@@ -5369,6 +5369,16 @@ static void R_StudioAtlasPalette( atlascolor_t *c, int n, byte *pal, byte *lut, 
 	}
 }
 
+// the size of a studio texture's pixels in the buffer being loaded: the header's,
+// or smaller when they were read point sampled (Mod_PSPStudioSampledCap)
+static void R_StudioPixelsSize( const mstudiotexture_t *ptex, int *w, int *h )
+{
+	const int cap = Mod_PSPStudioSampledCap();
+
+	*w = cap > 0 ? Q_min( ptex->width, cap ) : ptex->width;
+	*h = cap > 0 ? Q_min( ptex->height, cap ) : ptex->height;
+}
+
 static int R_StudioAtlasBuildPage( const char *name, const byte *base, const mstudiotexture_t *ptexture, const int *pixofs, atlasitem_t **items, int n, int w, int h, int rows )
 {
 	byte *pixels = calloc( 1, w * rows );
@@ -5393,11 +5403,14 @@ static int R_StudioAtlasBuildPage( const char *name, const byte *base, const mst
 		const atlasitem_t *it = items[k];
 		const mstudiotexture_t *ptex = &ptexture[it->tex];
 		const byte *src = base + pixofs[it->tex];
-		const uint fracstep = ptex->width * 0x10000 / it->w;
+		int sw, sh;
+
+		R_StudioPixelsSize( ptex, &sw, &sh );
+		const uint fracstep = sw * 0x10000 / it->w;
 
 		for( int y = 0; y < it->h; y++ )
 		{
-			const byte *inrow = src + ptex->width * ( y * ptex->height / it->h );
+			const byte *inrow = src + sw * ( y * sh / it->h );
 			byte *out = pixels + ( it->y + y ) * w + it->x;
 			uint frac = fracstep >> 1;
 
@@ -5413,7 +5426,10 @@ static int R_StudioAtlasBuildPage( const char *name, const byte *base, const mst
 	for( int k = 0; k < n; k++ )
 	{
 		const mstudiotexture_t *ptex = &ptexture[items[k]->tex];
-		const byte *srcpal = base + pixofs[items[k]->tex] + ptex->width * ptex->height;
+		int sw, sh;
+
+		R_StudioPixelsSize( ptex, &sw, &sh );
+		const byte *srcpal = base + pixofs[items[k]->tex] + sw * sh;
 
 		for( int i = 0; i < 256; i++ )
 		{
@@ -11751,12 +11767,15 @@ static void R_StudioLoadTexture( model_t *mod, studiohdr_t *phdr, mstudiotexture
 #if XASH_PSP
 		// no room for it: a few pixels of it (point sampled from the file's, no buffer of 4
 		// bytes a pixel of the whole) until there is. The coordinates are scaled by the
-		// file's size (ptexture's), not the texture's
+		// file's size (ptexture's), not the texture's. The pixels may have been read point
+		// sampled already (sw x sh, a big file)
 		const int cap = Mod_PSPStudioTextureCap();
+		int sw, sh;
 
-		if( cap > 0 && !tx && ( ptexture->width > cap || ptexture->height > cap ))
+		R_StudioPixelsSize( ptexture, &sw, &sh );
+		if( !tx && ( sw != ptexture->width || sh != ptexture->height || ( cap > 0 && ( sw > cap || sh > cap ))))
 		{
-			const int w = Q_min( ptexture->width, cap ), h = Q_min( ptexture->height, cap );
+			const int w = cap > 0 ? Q_min( sw, cap ) : sw, h = cap > 0 ? Q_min( sh, cap ) : sh;
 
 			if(( small = malloc( sizeof( mstudiotexture_t ) + w * h + 768 )))
 			{
@@ -11768,12 +11787,12 @@ static void R_StudioLoadTexture( model_t *mod, studiohdr_t *phdr, mstudiotexture
 				t->height = h;
 				for( int y = 0; y < h; y++ )
 				{
-					const byte *row = pixels + (( 2 * y + 1 ) * ptexture->height / ( 2 * h )) * ptexture->width;
+					const byte *row = pixels + (( 2 * y + 1 ) * sh / ( 2 * h )) * sw;
 
 					for( int x = 0; x < w; x++ )
-						out[y * w + x] = row[( 2 * x + 1 ) * ptexture->width / ( 2 * w )];
+						out[y * w + x] = row[( 2 * x + 1 ) * sw / ( 2 * w )];
 				}
-				memcpy( out + w * h, pixels + ptexture->width * ptexture->height, 768 );
+				memcpy( out + w * h, pixels + sw * sh, 768 );
 				pixels = out;
 				in = t;
 				size = sizeof( *t ) + w * h + 768;
@@ -11786,8 +11805,43 @@ static void R_StudioLoadTexture( model_t *mod, studiohdr_t *phdr, mstudiotexture
 		// build the texname
 		Q_snprintf( texname, sizeof( texname ), "#%s/%s.mdl", mdlname, name );
 		ptexture->index = GL_LoadTexture( texname, (byte *)in, size, flags );
+#if XASH_PSP
+		// no memory for it: 16x16 of it, not the default texture
+		if( !ptexture->index && !tx && ( in->width > 16 || in->height > 16 ))
+		{
+			const int w = Q_min( in->width, 16 ), h = Q_min( in->height, 16 );
+			byte *tiny = malloc( sizeof( mstudiotexture_t ) + w * h + 768 );
+
+			if( tiny )
+			{
+				mstudiotexture_t *t = (mstudiotexture_t *)tiny;
+				byte *out = tiny + sizeof( *t );
+
+				*t = *in;
+				t->width = w;
+				t->height = h;
+				for( int y = 0; y < h; y++ )
+				{
+					const byte *row = pixels + (( 2 * y + 1 ) * in->height / ( 2 * h )) * in->width;
+
+					for( int x = 0; x < w; x++ )
+						out[y * w + x] = row[( 2 * x + 1 ) * in->width / ( 2 * w )];
+				}
+				memcpy( out + w * h, pixels + in->width * in->height, 768 );
+				gEngfuncs.Image_SetMDLPointer( out );
+				ptexture->index = GL_LoadTexture( texname, tiny, sizeof( *t ) + w * h + 768, flags );
+				free( tiny );
+			}
+		}
+#endif
 		free( small );
 	}
+
+	// a slot another model's texture had: not drawn from that one's atlas page. Only
+	// R_StudioBuildAtlas cleared them, models loaded in a game don't get pages: one
+	// that got a slot of a model freed for room was drawn with that model's textures
+	if( studio_atlas_slots && ptexture->index > 0 && ptexture->index < MAX_TEXTURES )
+		studio_atlas_slots[ptexture->index].atlas = 0;
 
 	if( !ptexture->index )
 	{
