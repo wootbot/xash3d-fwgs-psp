@@ -30,6 +30,14 @@ Differences from ref_gl's gl_rsurf.c:
 #include "atlas.h"
 #if XASH_PSP
 #include <malloc.h>
+
+// what this file allocates is the world's (polygons, water, node tables), freed with
+// it (R_WorldFree): the map heap (heap_psp.c)
+#define malloc( size ) PSP_MapTag( PSP_MapMalloc( size ), __FILE__, __LINE__ )
+#define calloc( count, size ) PSP_MapTag( PSP_MapCalloc( count, size ), __FILE__, __LINE__ )
+#define memalign( align, size ) PSP_MapTag( PSP_MapMemalign( align, size ), __FILE__, __LINE__ )
+#undef realloc
+#define realloc( p, size ) PSP_MapTag( PSP_MapRealloc( p, size ), __FILE__, __LINE__ )
 #endif
 
 #define TURBSCALE		( 256.0f / ( M_PI2 ))
@@ -6122,6 +6130,7 @@ the world is unloaded: what was made of it goes too, the next one needs the memo
 */
 void R_WorldFree( void )
 {
+	R_ClearDecals(); // their polygons, before the next map loads
 	R_MeWorldFree();
 	R_PolysFree();
 	R_StaticWaterClear();

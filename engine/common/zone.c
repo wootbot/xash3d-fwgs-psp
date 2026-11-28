@@ -46,6 +46,11 @@ static void *Q_realloc( void *mem, size_t size )
 
 	return newmem;
 }
+#elif XASH_PSP
+// blocks of the session heap and of the map heap (heap_psp.c), found by address
+#define Q_malloc malloc
+#define Q_free PSP_MemFree
+#define Q_realloc PSP_MemRealloc
 #else
 #define Q_malloc malloc
 #define Q_free free
@@ -97,7 +102,8 @@ typedef struct mempool_s
 
 static void Mem_PrintList( size_t minallocationsize );
 
-// big allocations, MEM_VOLATILE pools may get memory from outside the heap
+// big allocations, MEM_VOLATILE pools may get memory from outside the heap,
+// MEM_MAP pools come from the map heap
 #if XASH_PSP
 static void *Mem_RawAllocBig( unsigned int poolflags, size_t size )
 {
@@ -108,14 +114,12 @@ static void *Mem_RawAllocBig( unsigned int poolflags, size_t size )
 			return mem;
 	}
 
-	return Q_malloc( size );
+	return PSP_HeapAlloc( FBitSet( poolflags, MEM_MAP ), size );
 }
 
 static void Mem_RawFreeBig( void *mem )
 {
-	if( PSP_IsVolatile( mem ))
-		PSP_VolatileFree( mem );
-	else Q_free( mem );
+	PSP_MemFree( mem ); // P5 RAM too
 }
 
 static qboolean Mem_RawReallocBigInPlace( unsigned int poolflags, void *mem )
@@ -164,12 +168,18 @@ const char *Mem_PSPOwner( const void *data, char *buf, size_t size )
 	const memheader_t *mem = data;
 	const memheader_small_t *small = data;
 
-	if( mem->sentinel1 == MEMHEADER_SENTINEL_BIG && mem->filename )
+	// the file name is a string in the engine's image, or this isn't a pool's block
+	extern const char _ftext[], __preinit_array_start[];
+
+	if( mem->sentinel1 == MEMHEADER_SENTINEL_BIG && mem->filename >= _ftext && mem->filename < __preinit_array_start )
 	{
 		const char *name = Mem_PoolName( mem->poolptr );
 		const char *file = Q_strrchr( mem->filename, '/' );
 
-		Q_snprintf( buf, size, "%s %s:%u", name[0] == '^' && name[1] == '2' ? "studio models" : name, file ? file + 1 : mem->filename, mem->fileline );
+		// the models' own pools are "^2<name>^7"
+		if( name[0] == '^' && name[1] == '2' )
+			name = Q_stristr( name, ".bsp" ) ? "maps" : Q_stristr( name, ".spr" ) ? "sprites" : "studio models";
+		Q_snprintf( buf, size, "%s %s:%u", name, file ? file + 1 : mem->filename, mem->fileline );
 		return buf;
 	}
 
@@ -387,7 +397,14 @@ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char 
 	if( FBitSet( pool->flags, MEM_SMALL_ALLOC_OPT ) && size <= MEM_SMALL_MAX )
 	{
 		size_t blocksize = sizeof( memheader_small_t ) + size + sizeof( byte );
+#if XASH_PSP
+		memheader_small_t *mem = PSP_HeapAlloc( FBitSet( pool->flags, MEM_MAP ), blocksize );
+
+		if( mem == NULL )
+			mem = PSP_HeapAllocOther( FBitSet( pool->flags, MEM_MAP ), blocksize );
+#else
 		memheader_small_t *mem = Q_malloc( blocksize );
+#endif
 
 		if( mem == NULL )
 		{
@@ -420,6 +437,10 @@ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char 
 		// the world's big blocks: P5 RAM when the heap is in pieces
 		if( mem == NULL && sceKernelGetThreadId() == mem_main_thread )
 			mem = Mod_PSPWorldBigAlloc( blocksize );
+
+		// the other heap (a map's block in the session heap, or the other way)
+		if( mem == NULL && !FBitSet( pool->flags, MEM_VOLATILE ))
+			mem = PSP_HeapAllocOther( FBitSet( pool->flags, MEM_MAP ), blocksize );
 #endif
 
 		if( mem == NULL )

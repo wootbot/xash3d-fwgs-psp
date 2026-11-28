@@ -227,7 +227,8 @@ void Mod_LoadSpriteModel( model_t *mod, void *buffer, size_t buffersize, qboolea
 	mod->type = mod_sprite;
 	char poolname[MAX_VA_STRING];
 	Q_snprintf( poolname, sizeof( poolname ), "^2%s^7", mod->name );
-	mod->mempool = Mem_AllocPool( poolname );
+	// HUD sprites stay across maps
+	mod->mempool = Mem_AllocPoolExt( poolname, FBitSet( mod->flags, MODEL_CLIENT ) ? 0 : MEM_MAP );
 
 	if( version == SPRITE_VERSION_Q1 || version == SPRITE_VERSION_32 )
 	{

@@ -1421,3 +1421,43 @@ on the server with bots), `cmd follownext 0`, `cmd specmode 4` (first person). S
   block of 256 KB or more that the heap can't give (after `Mod_MakeRoomFor`) comes from P5 RAM if 1 MB stays
   free there (`Mod_PSPWorldBigAlloc`, printed when used). A fresh start loads the map in the heap (connected
   at 38.6 s); the P5 path itself hasn't run on the PSP yet.
+- 2026-11-28: **The heap split into a session heap and a map heap** (the user's request: a heap that can be
+  freed completely and started over, so a long session never splits it again). At startup newlib's arena
+  (36 MB) is split once: newlib keeps 11 MB for the session (`-sessionheap <KB>`), the rest (~25 MB) is one
+  block run by dlmalloc 2.8.6's mspace (MIT-0, vendored in `engine/platform/psp/dlmalloc/`, config in
+  `dlmalloc_psp.c`, no locks of its own: newlib's). `heap_psp.c`:
+  - Placement: MEM_MAP pools (world, studio models, server sprites, SoundLib Pool, Sound Streams, Render
+    Zone, the kept images of a map's assets, "Local Server": a local game's server tables and loopback
+    buffers, 6.5 MB) and the renderer's own allocations in `gu_studio.c`, `gu_rsurf.c` (macros) and the
+    textures made while a map's asset loads (`gl_texture_t.mapheap`, from `Mod_PSPLoadingMapAsset` or the
+    renderer's new map). Tables kept for the whole run call `(malloc)` there. Frees and resizes find the
+    heap by address (`PSP_MemFree`, zone.c and the renderer use it); what doesn't fit goes to the other
+    heap and is counted. `PSP_HeapFree`/`PSP_HeapHasBlock`, which models and sounds make room by, are the
+    map heap's.
+  - Online, `Mod_LoadWorld` frees the last map's models, sprites and sounds before the world (not only at
+    the precache) and calls `PSP_MapHeapNewMap`: an empty map heap is made again, otherwise what is left is
+    listed by owner (zone pools by line; renderer blocks too when built with `PSP_MAPHEAP_TRACE 1`).
+  - Leftovers found and fixed: decal polygons (`R_ClearDecals` never freed them, an upstream leak; now also
+    cleared with the world), the studio skin command blocks per texture slot and the light block template
+    (whole run: session heap), and after a local game the loopback buffers (2 x 750 KB, freed with the
+    local server now) and the server tables, which hadn't fit the session heap and stayed in the map heap.
+  - PC test first (`modtest` container, 32 bit, ASan/UBSan, dlmalloc DEBUG): 5M random allocations, frees,
+    resizes and map changes with patterns checked, also with a full session heap; passed.
+  - On the PSP: menu 5.2 MB of the session heap, map heap empty. fallback_ice_hla_2 -> epsteinisland_hla ->
+    fallback_ice_hla_2 -> epsteinisland_hla: every change "map heap: empty, made again", connected at
+    36-53 s. Online epsteinisland_hla: session 8.2-9.8 MB of 11, map heap 20.8-22.2 of 25 MB. c1a0 and a
+    changelevel: session 7.7 MB, nothing in the other heap, then online: empty, made again.
+  - timedemo fight1, three runs each, same code: 94.5/95.4/95.6 fps split, 94.0/96.6/97.4 without (the
+    session size above the heap). The 108 fps of 2026-11-24 were lost before this work.
+  - `psp_memgraph 1` has a "Heaps" bar (session used/free, map used/free); `psp_meminfo` prints both heaps
+    and how many blocks went to the other one.
+- 2026-11-28: **The client's entities in the map heap, the session heap 11 -> 8 MB.** The "Client Edicts
+  Zone" (~3 MB online: entity chunks, the packet entity ring, remap infos, static entities) is the server's,
+  so it goes in the map heap; titles.txt moved to the client static pool. The entities are allocated at the
+  server's data, before the world loads, so the map heap starts over there now (`Mod_PSPNewServer` from
+  `CL_InitEdicts`, which frees the last map's world, models and sounds first); `Mod_LoadWorld` only does it
+  for a local game. On the PSP: map heap 28.06 MB. Online epsteinisland_hla: session 5.3 of 8 MB (8.4 MB
+  before), map heap 25.4 of 28.7 MB. rcon changelevel to fallback_ice_hla_2: empty, made again. c1a0 and a
+  changelevel: session 6.5 MB (largest free block ~800 KB), then online: empty, made again, session 6.4 MB
+  (the local server's "Server Edicts Zone", 1 MB, stays while server.prx is loaded). No blocks in the
+  other heap anywhere.

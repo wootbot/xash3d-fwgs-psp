@@ -612,7 +612,7 @@ static void SV_WriteEntitiesToClient( sv_client_t *cl, sizebuf_t *msg )
 #if XASH_PSP
 	// 0.7 MB, only a local server needs it: on the heap, see SV_FreeFrameEnts
 	if( !sv_frame_ents )
-		sv_frame_ents = Mem_Malloc( host.mempool, sizeof( *sv_frame_ents ));
+		sv_frame_ents = Mem_Malloc( LOCAL_POOL, sizeof( *sv_frame_ents ));
 #define frame_ents ( *sv_frame_ents )
 #else
 	static sv_ents_t	frame_ents;

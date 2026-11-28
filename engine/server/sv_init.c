@@ -47,7 +47,7 @@ static sv_tables_t *sv_tables;
 void SV_AllocTables( void )
 {
 	if( !sv_tables )
-		sv_tables = Mem_Malloc( host.mempool, sizeof( *sv_tables ));
+		sv_tables = Mem_Malloc( LOCAL_POOL, sizeof( *sv_tables ));
 
 	memset( sv_tables, 0, sizeof( *sv_tables ));
 
@@ -874,9 +874,9 @@ static void SV_SetupClients( void )
 	SV_UPDATE_BACKUP = ( svs.maxclients == 1 ) ? SINGLEPLAYER_BACKUP : MULTIPLAYER_BACKUP;
 #endif
 
-	svs.clients = Z_Realloc( svs.clients, sizeof( sv_client_t ) * svs.maxclients );
+	svs.clients = Mem_Realloc( LOCAL_POOL, svs.clients, sizeof( sv_client_t ) * svs.maxclients );
 	svs.num_client_entities = svs.maxclients * SV_UPDATE_BACKUP * NUM_PACKET_ENTITIES;
-	svs.packet_entities = Z_Realloc( svs.packet_entities, sizeof( entity_state_t ) * svs.num_client_entities );
+	svs.packet_entities = Mem_Realloc( LOCAL_POOL, svs.packet_entities, sizeof( entity_state_t ) * svs.num_client_entities );
 	Con_Reportf( "%s alloced by server packet entities\n", Q_memprint( sizeof( entity_state_t ) * svs.num_client_entities ));
 
 	// init network stuff

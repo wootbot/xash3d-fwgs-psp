@@ -1018,7 +1018,7 @@ static void NET_SendLoopPacket( netsrc_t sock, size_t length, const void *data, 
 
 #if XASH_PSP
 	if( !loop->msgs )
-		loop->msgs = Mem_Malloc( host.mempool, sizeof( *loop->msgs ) * MAX_LOOPBACK );
+		loop->msgs = Mem_Malloc( LOCAL_POOL, sizeof( *loop->msgs ) * MAX_LOOPBACK );
 #endif
 
 	int i = loop->send & MASK_LOOPBACK;
@@ -1037,6 +1037,13 @@ static void NET_ClearLoopback( void )
 {
 	net.loopbacks[0].send = net.loopbacks[0].get = 0;
 	net.loopbacks[1].send = net.loopbacks[1].get = 0;
+#if XASH_PSP
+	// ~750 KB each, only for a local game: back to the session heap (NET_SendLoopPacket
+	// allocates them again). Kept, they stayed in the map heap when they didn't fit
+	Mem_Free( net.loopbacks[0].msgs );
+	Mem_Free( net.loopbacks[1].msgs );
+	net.loopbacks[0].msgs = net.loopbacks[1].msgs = NULL;
+#endif
 }
 
 /*

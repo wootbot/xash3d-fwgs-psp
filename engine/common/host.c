@@ -40,6 +40,9 @@ GNU General Public License for more details.
 #include "platform/platform.h"
 
 host_parm_t host;	// host parms
+#if XASH_PSP
+poolhandle_t psp_localpool;
+#endif
 static jmp_buf return_from_main_buf;
 
 /*
@@ -1052,6 +1055,9 @@ static void Host_InitCommon( int argc, char **argv, const char *progname, qboole
 
 	host.mempool = Mem_AllocPool( "Zone Engine" );
 	host.volatilepool = Mem_AllocPoolExt( "Volatile Buffers", MEM_VOLATILE );
+#if XASH_PSP
+	psp_localpool = Mem_AllocPoolExt( "Local Server", MEM_MAP );
+#endif
 
 	host.allow_console = DEFAULT_ALLOWCONSOLE || DEFAULT_DEV > 0;
 

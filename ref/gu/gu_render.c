@@ -422,7 +422,7 @@ qboolean R_Init( void )
 
 	GL_SetDefaultState();
 
-	r_temppool = Mem_AllocPool( "Render Zone" );
+	r_temppool = Mem_AllocPoolExt( "Render Zone", MEM_MAP ); // the world's tables, decals
 
 	// set up the screen
 	if( !gEngfuncs.R_Init_Video( REF_GL ))

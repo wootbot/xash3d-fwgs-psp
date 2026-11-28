@@ -19,6 +19,8 @@ GNU General Public License for more details.
 // animations in the studio models; "other" is what the heap holds outside them
 // (the renderer's own buffers, game library mallocs). Thread stacks and the game
 // libraries' own allocations from the kernel aren't in any bar.
+// With the heap split (heap_psp.c) a "Heaps" bar shows the session heap and the map
+// heap, each with what is free in it.
 
 #include "common.h"
 #include "client.h"
@@ -105,6 +107,17 @@ static const mg_kind_t mg_vram[VRAM_KINDS] =
 	{ "free", { 0x48, 0x48, 0x48 }},
 };
 
+// the two fixed parts of the heap (heap_psp.c)
+enum { HEAP_SESSION = 0, HEAP_SESSIONFREE, HEAP_MAP, HEAP_MAPFREE, HEAP_KINDS };
+
+static const mg_kind_t mg_heaps[HEAP_KINDS] =
+{
+	{ "session", { 0x20, 0x80, 0xc0 }},
+	{ "free", { 0x30, 0x48, 0x60 }},
+	{ "map", { 0xff, 0x80, 0x20 }},
+	{ "free", { 0x60, 0x48, 0x30 }},
+};
+
 enum { P5_USED = 0, P5_FREE, P5_KINDS };
 
 static const mg_kind_t mg_p5[P5_KINDS] =
@@ -119,6 +132,8 @@ static struct
 	size_t	ram[RAM_KINDS];
 	size_t	vram[VRAM_KINDS];
 	size_t	p5[P5_KINDS];
+	size_t	heaps[HEAP_KINDS];
+	qboolean	split;
 	void	(*memstats)( gu_memstats_t *out );
 } mg;
 
@@ -343,9 +358,29 @@ static void MG_Collect( void )
 	for( int i = RAM_CLIENT; i <= RAM_ENGINE; i++ )
 		mg.ram[i] = pools.cat[i];
 
+	psp_heapinfo_t hi;
+	size_t heapused;
+
+	PSP_HeapInfo( &hi );
+	mg.split = hi.split;
+	if( hi.split )
+	{
+		// newlib counts the map heap's block as in use: what is in it instead
+		heapused = hi.session_used + hi.map_used;
+		mg.heaps[HEAP_SESSION] = hi.session_used;
+		mg.heaps[HEAP_SESSIONFREE] = hi.session_size - hi.session_used;
+		mg.heaps[HEAP_MAP] = hi.map_used;
+		mg.heaps[HEAP_MAPFREE] = hi.map_size - hi.map_used;
+		mg.ram[RAM_HEAPFREE] = mg.heaps[HEAP_SESSIONFREE] + mg.heaps[HEAP_MAPFREE];
+	}
+	else
+	{
+		heapused = mi.uordblks;
+		mg.ram[RAM_HEAPFREE] = PSP_HeapFree();
+	}
+
 	accounted = pools.pools + texram;
-	mg.ram[RAM_OTHER] = (size_t)mi.uordblks > accounted ? (size_t)mi.uordblks - accounted : 0;
-	mg.ram[RAM_HEAPFREE] = PSP_HeapFree();
+	mg.ram[RAM_OTHER] = heapused > accounted ? heapused - accounted : 0;
 	mg.ram[RAM_KERNELFREE] = sceKernelTotalFreeMemSize();
 
 	for( int i = 0; i < GUMEM_KINDS; i++ )
@@ -456,6 +491,8 @@ static int MG_Draw( qboolean draw, int y, int width, int lineh )
 {
 	y = MG_DrawBar( draw, y, width, lineh, "RAM", mg_ram, mg.ram, RAM_KINDS );
 	y = MG_DrawBar( draw, y, width, lineh, "VRAM", mg_vram, mg.vram, VRAM_KINDS );
+	if( mg.split )
+		y = MG_DrawBar( draw, y, width, lineh, "Heaps", mg_heaps, mg.heaps, HEAP_KINDS );
 	y = MG_DrawBar( draw, y, width, lineh, "P5 RAM", mg_p5, mg.p5, P5_KINDS );
 	return y;
 }

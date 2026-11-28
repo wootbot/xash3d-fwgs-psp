@@ -593,7 +593,7 @@ s_stream_t *S_StreamOpen( const wavdata_t *wav, uint start, qboolean loop )
 	}
 
 	if( !s_streams.pool )
-		s_streams.pool = Mem_AllocPool( "Sound Streams" );
+		s_streams.pool = Mem_AllocPoolExt( "Sound Streams", MEM_MAP );
 
 	Mem_SetSoftFail( true );
 	s->ring = Mem_Malloc( s_streams.pool, S_STREAM_RING );

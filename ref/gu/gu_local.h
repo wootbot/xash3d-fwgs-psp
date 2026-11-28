@@ -47,6 +47,13 @@ GNU General Public License for more details.
 #endif
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <malloc.h>
+#include "platform/psp/heap_psp.h"
+
+// any block may be in the map heap (heap_psp.c): frees and resizes find its heap
+#define free( p ) PSP_MemFree( p )
+#define realloc( p, size ) PSP_MemRealloc( p, size )
 
 // make mod_ref.h?
 #define LM_SAMPLE_SIZE             16
@@ -113,6 +120,7 @@ typedef struct gltexture_s
 	byte		*dstTexture;	// texture data, in VRAM when TF_IMG_INVRAM, swizzled when TF_IMG_SWIZZLED
 	byte		*dstPalette;	// CLUT for 4/8-bit textures
 	byte		clutFormat;	// GU_PSM_5650, 5551 or 4444, depending on the alpha the palette needs
+	byte		mapheap;		// the map's: its data comes from the map heap (made while a map's asset loaded)
 	word		stride;		// row length in pixels when it's a part of an atlas page, see GL_AliasTexture
 	word		page;		// and the page
 	word		rows;		// atlas pages: rows stored at the base level (0: all), GL_TextureRows

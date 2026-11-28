@@ -407,7 +407,7 @@ static byte *GL_AllocGEMemory( const gl_texture_t *tex, size_t size, qboolean *i
 		}
 	}
 
-	data = (byte *)memalign( 16, size );
+	data = (byte *)( tex->mapheap ? PSP_MapTag( PSP_MapMemalign( 16, size ), __FILE__, __LINE__ ) : memalign( 16, size ));
 	if( !data && gu_texture_vram.value && menuImage )
 	{
 		data = (byte *)valloc( size );
@@ -1948,7 +1948,10 @@ static qboolean GL_EvictTextures( size_t size )
 
 	for( int i = 0; i < numbest; i++ )
 	{
-		if(( data[i] = memalign( 16, FBitSet( best[i], VRAM_PALETTE ) ? PALETTE_SIZE : gl_textures[best[i]].size )))
+		const gl_texture_t *moved = &gl_textures[best[i] & ~VRAM_PALETTE];
+		const size_t bytes = FBitSet( best[i], VRAM_PALETTE ) ? PALETTE_SIZE : moved->size;
+
+		if(( data[i] = moved->mapheap ? PSP_MapTag( PSP_MapMemalign( 16, bytes ), __FILE__, __LINE__ ) : memalign( 16, bytes )))
 			continue;
 
 		while( --i >= 0 )
@@ -2317,6 +2320,7 @@ static gl_texture_t *GL_AllocTexture( const char *name, texFlags_t flags )
 	Q_strncpy( tex->name, name, sizeof( tex->name ));
 	tex->flags = flags;
 #if XASH_PSP
+	tex->mapheap = PSP_MapScope( );
 	// the client's sprites (HUD) are drawn 1:1 or bigger: no mip levels (a quarter of their memory)
 	if( !Q_strncmp( name, "#HUD/", 5 ))
 		SetBits( tex->flags, TF_NOMIPMAP );

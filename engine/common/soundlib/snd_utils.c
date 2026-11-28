@@ -67,7 +67,7 @@ static const streamfmt_t stream_game[] =
 void Sound_Init( void )
 {
 	// init pools
-	host.soundpool = Mem_AllocPool( "SoundLib Pool" );
+	host.soundpool = Mem_AllocPoolExt( "SoundLib Pool", MEM_MAP ); // freed before each map (S_FreeAllSoundData)
 
 	// install sound formats
 	sound.loadformats = load_game;

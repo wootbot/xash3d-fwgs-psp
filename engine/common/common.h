@@ -394,6 +394,9 @@ poolhandle_t _Mem_AllocPool( const char *name, unsigned int flags, const char *f
 // pool flags
 #define MEM_SMALL_ALLOC_OPT (1U<<0) // use compact header for allocations <= 255 bytes (drops filename/fileline tracking)
 #define MEM_VOLATILE        (1U<<1) // big short-lived buffers, may come from platform memory outside the heap (PSP P5 RAM)
+#ifndef MEM_MAP // also in platform/psp/heap_psp.h, for the renderer
+#define MEM_MAP             (1U<<2) // a map's assets, freed with it: on the PSP from the map heap (platform/psp/heap_psp.c)
+#endif
 
 void _Mem_FreePool( poolhandle_t *poolptr, const char *filename, int fileline );
 void _Mem_EmptyPool( poolhandle_t poolptr, const char *filename, int fileline );
@@ -410,6 +413,8 @@ qboolean Mem_SetSoftFail( qboolean enable );
 void Mod_LoadOutOfMemory( const char *func, size_t size, const char *filename, int fileline );
 qboolean Mod_PSPWorldFailTest( void );
 void *Mod_PSPWorldBigAlloc( size_t size );
+qboolean Mod_PSPLoadingMapAsset( void ); // the world, a studio model or a server sprite (heap_psp.c)
+void Mod_PSPNewServer( void );
 qboolean Mod_MakeRoomFor( size_t size );
 qboolean Mod_FreeIdleModel( void );
 void Mod_AbortBmodelLoad( void );
@@ -713,6 +718,14 @@ void pfnResetTutorMessageDecayData( void );
 
 ==============================================================
 */
+#if XASH_PSP
+// a local game's server tables and loopback buffers (~6.5 MB): the map heap, freed when
+// the local server shuts down, before an online map loads (platform/psp/heap_psp.c)
+extern poolhandle_t psp_localpool;
+#define LOCAL_POOL psp_localpool
+#else
+#define LOCAL_POOL host.mempool
+#endif
 #define Z_Malloc( size )		Mem_Malloc( host.mempool, size )
 #define Z_Calloc( size )		Mem_Calloc( host.mempool, size )
 #define Z_Realloc( ptr, size )	Mem_Realloc( host.mempool, ptr, size )

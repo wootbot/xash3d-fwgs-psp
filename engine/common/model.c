@@ -456,6 +456,11 @@ long session the heap is in pieces: fallback_ice_hla_2's 2.23 MB colored lightma
 failed with 28.5 MB free, the largest block 2 MB, P5 RAM empty. Freed as any big
 block (Mem_RawFreeBig knows P5 RAM).
 */
+qboolean Mod_PSPLoadingMapAsset( void )
+{
+	return mod_loading && !FBitSet( mod_loading->flags, MODEL_CLIENT );
+}
+
 void *Mod_PSPWorldBigAlloc( size_t size )
 {
 	if( mod_loading != mod_first || size < 256 * 1024 || !PSP_VolatileHasRoom( size, 1024 * 1024 ))
@@ -909,7 +914,7 @@ static qboolean Mod_KeepCold( model_t *mod, const char *name, file_t **f )
 		return false;
 
 	mod->type = mod_studio;
-	mod->mempool = Mem_AllocPool( va( "^2%s^7", mod->name ));
+	mod->mempool = Mem_AllocPoolExt( va( "^2%s^7", mod->name ), MEM_MAP );
 	mod->cache.data = NULL;
 	if( !VectorCompare( vec3_origin, hdr.bbmin ))
 	{
@@ -962,7 +967,7 @@ static void Mod_Chill( model_t *mod )
 	if( freed > 0 )
 		mod->numvertexes = Q_max( mod->numvertexes, (int)(( freed + freed / 8 + 64 * 1024 ) >> 10 ));
 	Con_Reportf( "%s is cold, %s freed\n", mod->name, Q_memprint( freed ));
-	mod->mempool = Mem_AllocPool( va( "^2%s^7", mod->name ));
+	mod->mempool = Mem_AllocPoolExt( va( "^2%s^7", mod->name ), MEM_MAP );
 	mod->cache.data = NULL;
 	mod->textures = NULL;
 	mod->numtextures = 0;
@@ -1032,12 +1037,12 @@ static qboolean Mod_HasBlockList( const size_t *sizes, int num )
 
 	for( n = 0; n < num - 1; n++ )
 	{
-		if( !( p[n] = malloc( sizes[n] )))
+		if( !( p[n] = PSP_MapAllocOnly( sizes[n], 0 )))
 			break;
 	}
 	ok = n == num - 1 && PSP_HeapHasBlock( sizes[num - 1] );
 	while( n-- > 0 )
-		free( p[n] );
+		PSP_MemFree( p[n] ); // the map heap, where models go
 
 	return ok;
 }
@@ -2197,6 +2202,34 @@ static void Mod_PurgeStudioCache( void )
 	Mod_ClearStudioCache();
 }
 
+#if XASH_PSP && !XASH_DEDICATED
+static qboolean mod_psp_newserver;
+
+/*
+==================
+Mod_PSPNewServer
+
+online, before a server's entities are allocated (CL_InitEdicts): what the last map
+left goes, the world too, and the map heap starts over before the entities go in it
+==================
+*/
+void Mod_PSPNewServer( void )
+{
+	size_t sounds;
+
+	if( SV_Active( ) || Host_IsDedicated( ))
+		return;
+
+	Mod_PurgeStudioCache();
+	sounds = S_FreeAllSoundData();
+	UI_PSPEvictImages();
+	Mod_FreeAllAssets();
+	Con_Reportf( "%s: sounds freed, %s; %s free\n", __func__, Q_memprint( sounds ), Q_memprint( PSP_HeapFree( )));
+	PSP_MapHeapNewMap( true );
+	mod_psp_newserver = true;
+}
+#endif
+
 /*
 ==================
 Mod_LoadWorld
@@ -2215,12 +2248,20 @@ model_t *Mod_LoadWorld( const char *name, qboolean preload )
 
 #if XASH_PSP && !XASH_DEDICATED
 	// what the last maps left in the heap would split the room for this one
-	if( !Host_IsDedicated( ))
+	if( !SV_Active( ) && mod_psp_newserver )
+		mod_psp_newserver = false; // done at the server's data (Mod_PSPNewServer)
+	else if( !Host_IsDedicated( ))
 	{
 		const size_t sounds = S_FreeAllSoundData();
 
 		UI_PSPEvictImages();
 		Con_Reportf( "%s: sounds freed, %s; %s free\n", __func__, Q_memprint( sounds ), Q_memprint( PSP_HeapFree( )));
+
+		// online the last map's models go now, not at the precache: with them
+		// the map heap is empty and starts over for this map
+		if( !SV_Active( ))
+			Mod_FreeAllAssets();
+		PSP_MapHeapNewMap( !SV_Active( ));
 	}
 #endif
 

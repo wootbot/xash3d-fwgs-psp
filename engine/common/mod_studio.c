@@ -1188,7 +1188,7 @@ void Mod_LoadStudioModel( model_t *mod, void *buffer, size_t buffersize, qboolea
 
 	if( loaded ) *loaded = false;
 #if XASH_PSP
-	mod->mempool = Mem_AllocPoolExt( poolname, mod_studio_poolflags );
+	mod->mempool = Mem_AllocPoolExt( poolname, mod_studio_poolflags | MEM_MAP );
 #else
 	mod->mempool = Mem_AllocPool( poolname );
 #endif

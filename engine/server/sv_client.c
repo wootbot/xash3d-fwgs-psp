@@ -482,7 +482,7 @@ static void SV_ConnectClient( netadr_t from )
 	// build a new connection
 	// accept the new client
 	sv.current_client = newcl;
-	frames = Mem_Realloc( host.mempool, newcl->frames, sizeof( client_frame_t ) * SV_UPDATE_BACKUP );
+	frames = Mem_Realloc( LOCAL_POOL, newcl->frames, sizeof( client_frame_t ) * SV_UPDATE_BACKUP );
 	memset( frames, 0, sizeof( client_frame_t ) * SV_UPDATE_BACKUP );
 	SV_ClearResourceLists( newcl );
 

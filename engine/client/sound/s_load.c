@@ -140,7 +140,7 @@ static wavdata_t *S_ProcessSound( wavdata_t *sc )
 #if XASH_PSP
 	if( s_adpcm.value && sc->type == WF_PCMDATA && sc->channels == 1 )
 	{
-		wavdata_t *adpcm = S_AdpcmEncode( sc, sndpool );
+		wavdata_t *adpcm = S_AdpcmEncode( sc, host.soundpool ); // the map heap
 
 		// or it stays PCM
 		if( adpcm )
@@ -616,7 +616,7 @@ void S_LoadThink( void )
 		{
 			const byte *head = S_LOAD_ALIGNED( s_loadq.buffer );
 			wavdata_t *sc = S_StreamProbe( s_loadq.fullpath, head, S_STREAM_HEAD,
-				head + (( S_STREAM_HEAD + 63 ) & ~63 ), S_STREAM_TAIL, PSP_AioSize( PSP_AIO_SOUNDS ), sndpool );
+				head + (( S_STREAM_HEAD + 63 ) & ~63 ), S_STREAM_TAIL, PSP_AioSize( PSP_AIO_SOUNDS ), host.soundpool );
 
 			if( !sc )
 			{

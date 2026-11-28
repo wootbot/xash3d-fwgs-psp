@@ -617,17 +617,21 @@ make an image copy
 Image_PSPCopyKept
 
 a copy that stays (a texture's source, TF_KEEP_SOURCE: fonts, players' colors) goes
-into the heap: the image pool is in P5 RAM for the short-lived ones
+into the heap: the image pool is in P5 RAM for the short-lived ones. The map heap
+while a map's asset loads (a model's colors), the session heap otherwise (fonts)
 ================
 */
 rgbdata_t *Image_PSPCopyKept( const rgbdata_t *in )
 {
-	static poolhandle_t kept;
+	static poolhandle_t kept, keptmap;
 	const poolhandle_t saved = host.imagepool;
 
 	if( !kept )
+	{
 		kept = Mem_AllocPool( "ImageLib Kept" );
-	host.imagepool = kept;
+		keptmap = Mem_AllocPoolExt( "ImageLib Kept (map)", MEM_MAP );
+	}
+	host.imagepool = PSP_MapScope() ? keptmap : kept;
 	rgbdata_t *out = FS_CopyImage( in );
 	host.imagepool = saved;
 

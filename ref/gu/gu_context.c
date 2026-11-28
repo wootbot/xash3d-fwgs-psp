@@ -356,7 +356,17 @@ static const char *R_GetConfigName( void )
 	return "ref_gu";
 }
 
+static void R_NewMapScoped( void );
+
+// the lightmaps and the world's tables are the map's (heap_psp.c)
 static void R_NewMap( void )
+{
+	PSP_MapScopeBegin();
+	R_NewMapScoped();
+	PSP_MapScopeEnd();
+}
+
+static void R_NewMapScoped( void )
 {
 	R_DropFrame();
 	tr.worldmodel = gp_cl->models[1];

@@ -551,34 +551,7 @@ static size_t PSP_LargestFreeBlock( void )
 	return lo;
 }
 
-/*
-===========
-PSP_HeapFree
-
-all free blocks together, the part the arena hasn't grown to included
-===========
-*/
-static size_t psp_heap_size; // at startup
-
-size_t PSP_HeapSize( void )
-{
-	return psp_heap_size;
-}
-
-size_t PSP_HeapFree( void )
-{
-	const size_t used = mallinfo().uordblks;
-
-	return psp_heap_size > used ? psp_heap_size - used : 0;
-}
-
-qboolean PSP_HeapHasBlock( size_t size )
-{
-	void *volatile p = malloc( size );
-
-	free( p );
-	return p != NULL;
-}
+static size_t psp_heap_size; // at startup, both heaps (heap_psp.c)
 
 /*
 ===========
@@ -591,15 +564,8 @@ qboolean PSP_PlayerModelFits( const char *name )
 {
 	// the file in one piece, its textures and 1.5 MB for the rest of the game
 	const size_t size = FS_FileSize( name, false ), total = size * 2 + 1536 * 1024;
-	void *volatile p = malloc( size + 256 * 1024 );
 
-	free( p );
-	if( !p || mallinfo().fordblks >= total )
-		return p != NULL;
-
-	p = malloc( total ); // the heap hasn't grown that far yet
-	free( p );
-	return p != NULL;
+	return PSP_HeapFree() >= total && PSP_HeapHasBlock( size + 256 * 1024 );
 }
 
 /*
@@ -641,10 +607,25 @@ int64_t PSP_StickFreeBytes( void )
 void PSP_PrintMemInfo( void )
 {
 	struct mallinfo mi = mallinfo();
+	psp_heapinfo_t hi;
 
-	Con_Printf( "heap: %u KB in use, %u KB free inside the arena (arena %u KB)\n",
-		(uint)( mi.uordblks >> 10 ), (uint)( mi.fordblks >> 10 ), (uint)( mi.arena >> 10 ));
-	Con_Printf( "heap: largest malloc %u KB\n", (uint)( PSP_LargestFreeBlock() >> 10 ));
+	PSP_HeapInfo( &hi );
+	if( hi.split )
+	{
+		Con_Printf( "session heap: %u of %u KB in use, largest block %u KB\n", (uint)( hi.session_used >> 10 ),
+			(uint)( hi.session_size >> 10 ), (uint)( PSP_LargestFreeBlock() >> 10 ));
+		Con_Printf( "map heap: %u of %u KB in use in %u blocks, largest block %u KB, made again %u times\n",
+			(uint)( hi.map_used >> 10 ), (uint)( hi.map_size >> 10 ), hi.map_blocks,
+			(uint)( PSP_MapLargestBlock() >> 10 ), hi.resets );
+		if( hi.to_session || hi.to_map )
+			Con_Printf( "  in the other heap: %u map blocks, %u session blocks\n", hi.to_session, hi.to_map );
+	}
+	else
+	{
+		Con_Printf( "heap: %u KB in use, %u KB free inside the arena (arena %u KB)\n",
+			(uint)( mi.uordblks >> 10 ), (uint)( mi.fordblks >> 10 ), (uint)( mi.arena >> 10 ));
+		Con_Printf( "heap: largest malloc %u KB\n", (uint)( PSP_LargestFreeBlock() >> 10 ));
+	}
 	Con_Printf( "kernel: %u KB free, largest block %u KB (game modules come from here)\n",
 		(uint)( sceKernelTotalFreeMemSize() >> 10 ), (uint)( sceKernelMaxFreeMemSize() >> 10 ));
 
@@ -894,6 +875,7 @@ static void PSP_HeapMap_f( void )
 void PSP_RegisterCommands( void )
 {
 	Cmd_AddCommand( "psp_meminfo", PSP_PrintMemInfo, "print free heap and kernel memory" );
+	PSP_HeapRegisterCommands();
 	Cmd_AddCommand( "psp_heapmap", PSP_HeapMap_f, "free and used heap blocks by size, a map of the heap; owners: who keeps the free ones apart" );
 	PSP_NetRegisterCommands();
 	PSP_MeRegisterCommands();
@@ -913,6 +895,9 @@ void PSP_Init( void )
 	PSP_SetupCallbacks();
 
 	psp_heap_size = mallinfo().uordblks + PSP_LargestFreeBlock();
+
+	// the map heap from the rest, before the engine allocates its pools
+	PSP_HeapSplit( psp_heap_size );
 
 	// compare XMB and PSPLink launches, they don't get the same memory
 	PSP_WatchdogLog( true, "start: heap %u KB free (largest malloc), kernel %u KB free (largest block %u KB)\n",

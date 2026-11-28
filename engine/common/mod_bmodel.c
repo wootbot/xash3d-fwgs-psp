@@ -5265,7 +5265,7 @@ void Mod_LoadBrushModel( model_t *mod, void *buffer, size_t buffersize, qboolean
 
 	if( loaded ) *loaded = false;
 
-	mod->mempool = Mem_AllocPool( poolname );
+	mod->mempool = Mem_AllocPoolExt( poolname, MEM_MAP );
 	mod->type = mod_brush;
 
 	// loading all the lumps into heap

@@ -26,6 +26,14 @@ GNU General Public License for more details.
 #include <malloc.h>
 #include <pspkernel.h>
 
+// what this file allocates is the models' (meshes, levels of detail, atlases): the map
+// heap (heap_psp.c). The tables that stay across maps call (malloc) and the like
+#define malloc( size ) PSP_MapTag( PSP_MapMalloc( size ), __FILE__, __LINE__ )
+#define calloc( count, size ) PSP_MapTag( PSP_MapCalloc( count, size ), __FILE__, __LINE__ )
+#define memalign( align, size ) PSP_MapTag( PSP_MapMemalign( align, size ), __FILE__, __LINE__ )
+#undef realloc
+#define realloc( p, size ) PSP_MapTag( PSP_MapRealloc( p, size ), __FILE__, __LINE__ )
+
 #define EVENT_CLIENT	5000	// less than this value it's a server-side studio events
 #define MAX_LOCALLIGHTS	4
 
@@ -3398,7 +3406,7 @@ static void R_StudioMeAllocCmds( void )
 	if( !r_mebones.alloc )
 	{
 		r_mebones.words = MEBONES_CMDSMIN;
-		r_mebones.alloc = malloc( r_mebones.words * sizeof( uint ) * 2 + 64 );
+		r_mebones.alloc = (malloc)( r_mebones.words * sizeof( uint ) * 2 + 64 );
 	}
 
 	if( !r_mebones.alloc )
@@ -5491,7 +5499,7 @@ static void R_StudioBuildAtlas( model_t *mod, studiohdr_t *phdr, const int *pixo
 	atlasitem_t *items, **order;
 	int n = 0, pages = 0, kb = 0, placed = 0, aliased = 0;
 
-	if( !studio_atlas_slots && !( studio_atlas_slots = calloc( MAX_TEXTURES, sizeof( *studio_atlas_slots ))))
+	if( !studio_atlas_slots && !( studio_atlas_slots = (calloc)( MAX_TEXTURES, sizeof( *studio_atlas_slots ))))
 		return;
 
 	// stale entries from textures freed in bulk (the numbers are reused)
@@ -6467,7 +6475,7 @@ static const lodbones_t *R_StudioLodBones( const studiohdr_t *hdr )
 			return NULL;
 	}
 
-	if( !ge_lodbones[next] && !( ge_lodbones[next] = malloc( sizeof( lodbones_t ))))
+	if( !ge_lodbones[next] && !( ge_lodbones[next] = (malloc)( sizeof( lodbones_t ))))
 		return NULL;
 
 	lb = ge_lodbones[next];
@@ -7632,7 +7640,7 @@ static const uint *R_StudioGEBuildLightBlock( const uint *ramp, qboolean flat )
 	{
 		const uint *block = R_StudioGEBuildLightBlock_( ramp, flat );
 		const uint n = extGuCmdBegin() - block; // up to and including the RET
-		uint *t = malloc( n * sizeof( uint ));
+		uint *t = (malloc)( n * sizeof( uint )); // for the whole run: the session heap
 
 		if( !t )
 			return block;
@@ -7838,7 +7846,7 @@ static const uint *R_StudioGESkinBlock( const mstudiotexture_t *ptex, int skinin
 	if(( m_fDoRemap && !bindtex ) || r_lightmap->value || texnum <= 0 || texnum >= MAX_TEXTURES )
 		return R_StudioGEBuildSkinBlock( ptex, skinindex, bindtex );
 
-	if( !ge_skins && !( ge_skins = calloc( MAX_TEXTURES, sizeof( *ge_skins ))))
+	if( !ge_skins && !( ge_skins = (calloc)( MAX_TEXTURES, sizeof( *ge_skins ))))
 		return R_StudioGEBuildSkinBlock( ptex, skinindex, bindtex );
 
 	geskin_t *s = &ge_skins[texnum];
@@ -7865,7 +7873,8 @@ static const uint *R_StudioGESkinBlock( const mstudiotexture_t *ptex, int skinin
 	// a new block: the old one may still be called from the lists the GE draws
 	// (rewriting it there drew the next textures from a mix of old and new
 	// addresses). Only when a texture moved or a cvar changed
-	uint *mem = memalign( 16, words * sizeof( uint ));
+	// the session heap: kept by texture slot across maps, replaced when the slot's texture changes
+	uint *mem = (memalign)( 16, words * sizeof( uint ));
 	if( !mem )
 		return frame_block;
 	ge_rec_gen++; // recorded props call the old block
@@ -10636,7 +10645,7 @@ static void R_StudioPropRecordCommands( propcache_t *pc, cl_entity_t *e )
 	{
 		// not called this frame (rec_frame), and the GE is done with the last one
 		free( pc->rec );
-		pc->rec = memalign( 16, need * sizeof( uint ));
+		pc->rec = (memalign)( 16, need * sizeof( uint )); // the prop cache stays
 		pc->rec_cap = pc->rec ? need : 0;
 		if( !pc->rec )
 			return;

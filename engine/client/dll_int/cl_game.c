@@ -590,7 +590,11 @@ static void CL_InitTitles( const char *filename )
 	if( !pMemFile )
 		return;
 
+#if XASH_PSP
+	clgame.titles = CL_TextMessageParse( cls.mempool, pMemFile, fileSize, &clgame.numTitles ); // for the session
+#else
 	clgame.titles = CL_TextMessageParse( clgame.mempool, pMemFile, fileSize, &clgame.numTitles );
+#endif
 	Mem_Free( pMemFile );
 }
 
@@ -1038,6 +1042,11 @@ void CL_InitEdicts( int maxclients )
 	Assert( clgame.entities == NULL );
 
 	if( !clgame.mempool ) return; // Host_Error without client
+#if XASH_PSP
+	// a new server: the last map's assets go, the map heap starts over (model.c)
+	if( cls.state >= ca_connected )
+		Mod_PSPNewServer();
+#endif
 #if XASH_LOW_MEMORY != 2
 	CL_UPDATE_BACKUP = ( maxclients <= 1 ) ? SINGLEPLAYER_BACKUP : MULTIPLAYER_BACKUP;
 #endif
@@ -1091,9 +1100,12 @@ void CL_FreeEdicts( void )
 		Mem_Free( clgame.static_entities );
 	clgame.static_entities = NULL;
 
-#if !XASH_PSP
-	// PSP: keep the ~1.3 MB ring too, CL_InitEdicts reallocs it to the same
-	// size (a no-op); CL_UnloadProgs frees it
+#if XASH_PSP
+	// all of the pool goes, it's in the map heap (CL_UnloadProgs)
+	CL_FreePacketEntities();
+	CL_ClearAllRemaps();
+	clgame.maxRemapInfos = 0;
+#else
 	if( cls.packet_entities )
 		Z_Free( cls.packet_entities );
 
@@ -4108,7 +4120,13 @@ qboolean CL_LoadProgs( const char *name )
 	clgame.pmove = &gpMove;
 
 	cls.mempool = Mem_AllocPool( "Client Static Pool" );
+#if XASH_PSP
+	// a server's entities (~3 MB online): the map heap, freed with the server's map
+	// (CL_ClearState) and before the map heap starts over for the next (CL_InitEdicts)
+	clgame.mempool = Mem_AllocPoolExt( "Client Edicts Zone", MEM_MAP );
+#else
 	clgame.mempool = Mem_AllocPool( "Client Edicts Zone" );
+#endif
 	clgame.entities = NULL;
 
 	// NOTE: important stuff!
