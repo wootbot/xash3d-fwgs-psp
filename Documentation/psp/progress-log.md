@@ -1461,3 +1461,16 @@ on the server with bots), `cmd follownext 0`, `cmd specmode 4` (first person). S
   changelevel: session 6.5 MB (largest free block ~800 KB), then online: empty, made again, session 6.4 MB
   (the local server's "Server Edicts Zone", 1 MB, stays while server.prx is loaded). No blocks in the
   other heap anywhere.
+- 2026-11-28: **Downloads in 64 KB pieces.** Through the netchan a file was in memory three times: in its
+  fragments (each in a 32 KB `NET_MAX_FRAGMENT` buffer for ~1 KB of data: a 1 MB file ~30 MB), then all of
+  it, then decompressed. Now the fragment buffers are as big as the fragment, and the client writes the file
+  stream to `<file>.incomplete` as it comes in, through a 64 KB buffer (`Netchan_SpoolFragments`), undoes
+  bzip2 from that file 64 KB at a time and renames it. Sprays ('!') and LZSS (Xash servers) the old way.
+  HTTP gzip responses are inflated 64 KB at a time too (before: the compressed and the whole file in memory).
+  Test: HLDS with `sv_downloadurl ""` (rcon), apache.mdl (430 KB) replaced by a 2 KB file on the stick:
+  downloaded through the netchan, right size on the next connect, loads. ReHLDS sent it uncompressed, so the
+  bzip2 and gzip loops were tested on the PC (ASan/UBSan, -m32: 0 B - 3 MB, truncated, oversized).
+  The bzip2 path on the PSP too: ReHLDS sends `<file>.ztmp` (bzip2, made with `sv_filetransfercompression 1`
+  where it can write it next to the file under `valve/`; elsewhere, e.g. new `models/` folders, the file goes
+  uncompressed). sky35up.tga replaced by a 2 KB file: "Decompressed file gfx/env/sky35up.tga (159558 bytes)",
+  the server's size, and the sky loads.

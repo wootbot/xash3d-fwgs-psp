@@ -808,13 +808,25 @@ Netchan_FindBufferById
 
 ==============================
 */
+#if XASH_PSP
+static fragbuf_t *Netchan_FindBufferById( fragbuf_t **pplist, int id, qboolean allocate, int bytes )
+#else
 static fragbuf_t *Netchan_FindBufferById( fragbuf_t **pplist, int id, qboolean allocate )
+#endif
 {
 	fragbuf_t	*list = *pplist;
 	int		count = 0;
 
 	while( list )
 	{
+#if XASH_PSP
+		// a fragment sent again is as big as the first time, unless the server changed
+		if( list->bufferid == id && allocate && MSG_GetMaxBytes( &list->frag_message ) < bytes )
+		{
+			Netchan_UnlinkFragment( list, pplist );
+			break;
+		}
+#endif
 		if( list->bufferid == id )
 			return list;
 
@@ -832,7 +844,13 @@ static fragbuf_t *Netchan_FindBufferById( fragbuf_t **pplist, int id, qboolean a
 	}
 
 	// create new entry
+#if XASH_PSP
+	// as big as the fragment (~1 KB), not NET_MAX_FRAGMENT (32 KB) each: a 1 MB file
+	// took ~30 MB in its fragments
+	fragbuf_t *pnewbuf = Netchan_AllocFragbuf( bytes );
+#else
 	fragbuf_t *pnewbuf = Netchan_AllocFragbuf( NET_MAX_FRAGMENT );
+#endif
 	pnewbuf->bufferid = id;
 	Netchan_AddBufferToList( pplist, pnewbuf );
 
@@ -1154,9 +1172,312 @@ Netchan_FlushIncoming
 
 ==============================
 */
+#if XASH_PSP && !XASH_DEDICATED
+/*
+==============================
+the download spool
+
+a file from the server (FRAG_FILE_STREAM) goes to the memory stick as its fragments
+come in, through a 64 KB buffer, and bzip2 is undone from that file 64 KB at a time:
+in memory a file was in its fragments, then all of it, then decompressed. Customization
+files ('!', sprays: small, they stay in memory) and Xash servers' files (LZSS, whole
+buffers only) take the old way
+==============================
+*/
+#define NET_SPOOL_CHUNK	( 64 * 1024 )
+
+typedef enum
+{
+	SPOOL_IDLE = 0,
+	SPOOL_FILE,	// writing to the file
+	SPOOL_DISCARD,	// a bad header: the fragments are thrown away
+	SPOOL_MEMORY,	// the old way
+	SPOOL_DONE,	// for Netchan_CopyFileFragments
+} spoolstate_t;
+
+static struct
+{
+	netchan_t		*chan;
+	spoolstate_t	state;
+	file_t		*f;
+	byte		*buf;
+	int		buflen;
+	int		count;			// fragments taken
+	int		total;
+	qboolean		bz2;
+	qboolean		error;
+	uint		usize;
+	char		name[MAX_OSPATH];	// as the server sent it
+	char		path[MAX_OSPATH];	// in the download cache
+	char		temp[MAX_OSPATH];	// path.incomplete
+} net_spool;
+
+static void Netchan_SpoolReset( void )
+{
+	if( net_spool.f )
+		FS_Close( net_spool.f );
+
+	if( net_spool.state != SPOOL_DONE && net_spool.temp[0] )
+	{
+		FS_AllowDirectPaths( true );
+		FS_Delete( net_spool.temp );
+		FS_AllowDirectPaths( false );
+	}
+
+	if( net_spool.buf )
+		Mem_Free( net_spool.buf );
+
+	memset( &net_spool, 0, sizeof( net_spool ));
+}
+
+static void Netchan_SpoolFlush( void )
+{
+	if( net_spool.buflen && !net_spool.error && FS_Write( net_spool.f, net_spool.buf, net_spool.buflen ) != net_spool.buflen )
+	{
+		Con_Printf( S_ERROR "%s: can't write %s, the memory stick may be full\n", __func__, net_spool.temp );
+		net_spool.error = true;
+	}
+	net_spool.buflen = 0;
+}
+
+static void Netchan_SpoolWrite( const byte *data, int len )
+{
+	while( len > 0 )
+	{
+		int n = Q_min( len, NET_SPOOL_CHUNK - net_spool.buflen );
+
+		memcpy( net_spool.buf + net_spool.buflen, data, n );
+		net_spool.buflen += n;
+		data += n;
+		len -= n;
+
+		if( net_spool.buflen == NET_SPOOL_CHUNK )
+			Netchan_SpoolFlush();
+	}
+}
+
+// the first fragment: the file's name and how it is compressed, then its first bytes
+static void Netchan_SpoolStart( netchan_t *chan, fragbuf_t *p )
+{
+	char compressor[32] = "";
+	sizebuf_t hdr;
+	int skip;
+
+	MSG_StartReading( &hdr, MSG_GetData( &p->frag_message ), MSG_GetNumBytesWritten( &p->frag_message ), 0, -1 );
+	Q_strncpy( net_spool.name, MSG_ReadString( &hdr ), sizeof( net_spool.name ));
+	if( chan->gs_netchan )
+	{
+		Q_strncpy( compressor, MSG_ReadString( &hdr ), sizeof( compressor ));
+		net_spool.usize = MSG_ReadLong( &hdr );
+	}
+
+	if( !chan->gs_netchan || net_spool.name[0] == '!' )
+	{
+		net_spool.state = SPOOL_MEMORY;
+		return;
+	}
+
+	net_spool.state = SPOOL_DISCARD;
+	net_spool.error = true;
+
+	if( MSG_CheckOverflow( &hdr ))
+	{
+		Con_Printf( S_ERROR "%s: malformed file fragment header\n", __func__ );
+		return;
+	}
+
+	if( COM_StringEmptyOrNULL( net_spool.name ) || COM_CheckNastyPath( net_spool.name ) || !COM_IsSafeFileToDownload( net_spool.name ))
+	{
+		Con_Printf( S_ERROR "file fragment received with bad path, ignoring\n" );
+		return;
+	}
+
+	net_spool.bz2 = chan->use_bz2 && !Q_stricmp( compressor, "bz2" );
+	if( net_spool.bz2 && ( net_spool.usize == 0 || net_spool.usize > MAX_NETCHAN_DECOMPRESSED_SIZE ))
+	{
+		Con_Printf( S_ERROR "BZ2 fragment uncompressed size out of range: %u for %s\n", net_spool.usize, net_spool.name );
+		return;
+	}
+
+	COM_DownloadCachePath( net_spool.path, sizeof( net_spool.path ), net_spool.name, false );
+	COM_DownloadCachePath( net_spool.temp, sizeof( net_spool.temp ), net_spool.name, true );
+
+	FS_AllowDirectPaths( true );
+	net_spool.f = FS_Open( net_spool.temp, "wb", false );
+	FS_AllowDirectPaths( false );
+
+	if( !net_spool.f )
+	{
+		Con_Printf( S_ERROR "%s: can't open %s\n", __func__, net_spool.temp );
+		net_spool.temp[0] = '\0';
+		return;
+	}
+
+	net_spool.buf = Mem_Malloc( net_mempool, NET_SPOOL_CHUNK );
+	net_spool.state = SPOOL_FILE;
+	net_spool.error = false;
+
+	skip = MSG_GetNumBytesRead( &hdr );
+	Netchan_SpoolWrite( MSG_GetData( &p->frag_message ) + skip, MSG_GetNumBytesWritten( &p->frag_message ) - skip );
+}
+
+// temp -> path, 64 KB at a time
+static qboolean Netchan_SpoolDecompress( void )
+{
+	file_t *in = FS_Open( net_spool.temp, "rb", false );
+	file_t *out = in ? FS_Open( net_spool.path, "wb", false ) : NULL;
+	byte *obuf = Mem_Malloc( net_mempool, NET_SPOOL_CHUNK );
+	bz_stream strm = { 0 };
+	int ret = BZ_IO_ERROR;
+
+	strm.bzalloc = Netchan_BZ2Alloc;
+	strm.bzfree = Netchan_BZ2Free;
+
+	if( out && ( ret = BZ2_bzDecompressInit( &strm, 0, 1 )) == BZ_OK )
+	{
+		while( ret == BZ_OK )
+		{
+			int n;
+
+			if( !strm.avail_in )
+			{
+				n = FS_Read( in, net_spool.buf, NET_SPOOL_CHUNK );
+				if( n <= 0 )
+					break; // not the end of the stream: cut short
+				strm.next_in = (char *)net_spool.buf;
+				strm.avail_in = n;
+			}
+
+			strm.next_out = (char *)obuf;
+			strm.avail_out = NET_SPOOL_CHUNK;
+			ret = BZ2_bzDecompress( &strm );
+			if( ret != BZ_OK && ret != BZ_STREAM_END )
+				break;
+
+			n = NET_SPOOL_CHUNK - strm.avail_out;
+			if( n && FS_Write( out, obuf, n ) != n )
+				ret = BZ_IO_ERROR;
+			else if( strm.total_out_hi32 || strm.total_out_lo32 > net_spool.usize )
+				ret = BZ_DATA_ERROR; // more than the server said
+		}
+		BZ2_bzDecompressEnd( &strm );
+	}
+
+	Mem_Free( obuf );
+	if( out ) FS_Close( out );
+	if( in ) FS_Close( in );
+
+	if( ret != BZ_STREAM_END )
+	{
+		Con_Printf( S_ERROR "BZ2 decompression failed for %s (%d)\n", net_spool.name, ret );
+		FS_Delete( net_spool.path );
+		return false;
+	}
+
+	Con_DPrintf( "Decompressed file %s (%u bytes)\n", net_spool.name, strm.total_out_lo32 );
+	return true;
+}
+
+static void Netchan_SpoolFinish( netchan_t *chan )
+{
+	if( net_spool.state == SPOOL_FILE )
+	{
+		Netchan_SpoolFlush();
+		FS_Close( net_spool.f );
+		net_spool.f = NULL;
+
+		FS_AllowDirectPaths( true );
+		if( !net_spool.error )
+		{
+			if( net_spool.bz2 )
+				net_spool.error = !Netchan_SpoolDecompress();
+			else
+			{
+				// a file downloaded before is replaced, as FS_WriteFile did
+				FS_Delete( net_spool.path );
+				net_spool.error = !FS_Rename( net_spool.temp, net_spool.path );
+			}
+		}
+		FS_Delete( net_spool.temp );
+		FS_AllowDirectPaths( false );
+	}
+
+	net_spool.state = SPOOL_DONE;
+	chan->incomingready[FRAG_FILE_STREAM] = true;
+}
+
+/*
+==============================
+Netchan_SpoolFragments
+
+for Netchan_CheckForCompletion on the client's file stream: the fragments in order
+go to the file and are freed
+==============================
+*/
+static void Netchan_SpoolFragments( netchan_t *chan, int intotalbuffers )
+{
+	fragbuf_t *p;
+
+	if( net_spool.chan != chan )
+	{
+		Netchan_SpoolReset();
+		net_spool.chan = chan;
+	}
+
+	if( net_spool.state == SPOOL_DONE )
+		return; // the last file isn't taken yet, the next one waits in the list
+
+	while(( p = chan->incomingbufs[FRAG_FILE_STREAM] ) != NULL && net_spool.state != SPOOL_MEMORY )
+	{
+		int id = FRAG_GETID( p->bufferid );
+
+		if( id > net_spool.count + 1 )
+			break; // one is missing
+
+		if( id == net_spool.count + 1 )
+		{
+			if( net_spool.count == 0 )
+			{
+				Netchan_SpoolStart( chan, p );
+				if( net_spool.state == SPOOL_MEMORY )
+					break;
+			}
+			else if( net_spool.state == SPOOL_FILE )
+				Netchan_SpoolWrite( MSG_GetData( &p->frag_message ), MSG_GetNumBytesWritten( &p->frag_message ));
+
+			net_spool.count++;
+			net_spool.total = FRAG_GETCOUNT( p->bufferid );
+		}
+		// else one taken already, sent again
+
+		chan->incomingbufs[FRAG_FILE_STREAM] = p->next;
+		Mem_Free( p );
+	}
+
+	if( net_spool.state == SPOOL_MEMORY )
+	{
+		Netchan_CheckForCompletion( chan, FRAG_FILE_STREAM, intotalbuffers );
+		return;
+	}
+
+	if( chan->incomingbufs[FRAG_FILE_STREAM] )
+	{
+		Con_DPrintf( S_ERROR "Lost/dropped fragment would cause stall, retrying connection\n" );
+		Cbuf_AddText( "reconnect\n" );
+	}
+
+	if( net_spool.count && net_spool.count == intotalbuffers )
+		Netchan_SpoolFinish( chan );
+}
+#endif // XASH_PSP && !XASH_DEDICATED
+
 void Netchan_FlushIncoming( netchan_t *chan, int stream )
 {
 	MSG_Clear( &net_message );
+#if XASH_PSP && !XASH_DEDICATED
+	if( stream == FRAG_FILE_STREAM && net_spool.chan == chan )
+		Netchan_SpoolReset();
+#endif
 
 	fragbuf_t *p = chan->incomingbufs[ stream ];
 
@@ -1266,6 +1587,23 @@ qboolean Netchan_CopyFileFragments( netchan_t *chan, sizebuf_t *msg )
 
 	if( !chan->incomingready[FRAG_FILE_STREAM] )
 		return false;
+
+#if XASH_PSP && !XASH_DEDICATED
+	if( net_spool.chan == chan && net_spool.state == SPOOL_DONE )
+	{
+		// in the download cache already (Netchan_SpoolFinish)
+		qboolean ok = !net_spool.error;
+
+		if( ok )
+			Q_strncpy( chan->incomingfilename, net_spool.name, sizeof( chan->incomingfilename ));
+		chan->incomingready[FRAG_FILE_STREAM] = false;
+		Netchan_SpoolReset();
+		return ok;
+	}
+
+	if( net_spool.chan == chan && net_spool.state == SPOOL_MEMORY )
+		Netchan_SpoolReset(); // this one the old way, the next one is spooled again
+#endif
 
 	if( !chan->incomingbufs[FRAG_FILE_STREAM] )
 	{
@@ -1481,6 +1819,16 @@ void Netchan_UpdateProgress( netchan_t *chan )
 		scr_download.value = -1.0f;
 		host.downloadfile[0] = '\0';
 	}
+
+#if XASH_PSP
+	if( net_spool.chan == chan && ( net_spool.state == SPOOL_FILE || net_spool.state == SPOOL_DISCARD ) && net_spool.total )
+	{
+		// the spool took the fragments (Netchan_SpoolFragments)
+		Q_strncpy( host.downloadfile, net_spool.name, sizeof( host.downloadfile ));
+		scr_download.value = 100.0f * net_spool.count / net_spool.total;
+		return;
+	}
+#endif
 
 	// do show slider for file downloads.
 	if( !chan->incomingbufs[FRAG_FILE_STREAM] )
@@ -2054,7 +2402,11 @@ qboolean Netchan_Process( netchan_t *chan, sizebuf_t *msg )
 
 			if( fragid[i] != 0 )
 			{
+#if XASH_PSP
+				fragbuf_t *pbuf = Netchan_FindBufferById( &chan->incomingbufs[i], fragid[i], true, ( frag_length[i] + 7 ) >> 3 );
+#else
 				fragbuf_t *pbuf = Netchan_FindBufferById( &chan->incomingbufs[i], fragid[i], true );
+#endif
 
 				if( pbuf )
 				{
@@ -2073,6 +2425,11 @@ qboolean Netchan_Process( netchan_t *chan, sizebuf_t *msg )
 				}
 
 				// count # of incoming bufs we've queued? are we done?
+#if XASH_PSP && !XASH_DEDICATED
+				if( i == FRAG_FILE_STREAM && chan->sock == NS_CLIENT )
+					Netchan_SpoolFragments( chan, intotalbuffers );
+				else
+#endif
 				Netchan_CheckForCompletion( chan, i, intotalbuffers );
 			}
 

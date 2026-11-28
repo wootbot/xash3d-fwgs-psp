@@ -767,6 +767,70 @@ static int HTTP_FileDecompress( httpfile_t *file )
 		return 0;
 	}
 
+#if XASH_PSP
+	// 64 KB at a time: neither the compressed file nor the whole one in memory
+	{
+		enum { CHUNK = 64 * 1024 };
+		byte *data_in = Mem_Malloc( http_mempool, CHUNK );
+		byte *data_out = Mem_Malloc( http_mempool, CHUNK );
+		z_stream strm = { 0 };
+		size_t left = compressed_len;
+		int zret = Z_DATA_ERROR;
+		file_t *out;
+
+		COM_DownloadCachePath( name, sizeof( name ), file->path, false );
+		FS_AllowDirectPaths( true );
+		out = g_fsapi.Open( name, "wb", false );
+		g_fsapi.Seek( file->file, deflate_pos, SEEK_SET );
+
+		if( out && inflateInit2( &strm, -MAX_WBITS ) == Z_OK )
+		{
+			zret = Z_OK;
+			while( zret == Z_OK )
+			{
+				size_t n;
+
+				if( !strm.avail_in )
+				{
+					n = Q_min( left, (size_t)CHUNK );
+					if( !n || g_fsapi.Read( file->file, data_in, n ) != (fs_offset_t)n )
+						break; // as before, the end of the input ends it
+					left -= n;
+					strm.next_in = data_in;
+					strm.avail_in = n;
+				}
+
+				strm.next_out = data_out;
+				strm.avail_out = CHUNK;
+				zret = inflate( &strm, Z_NO_FLUSH );
+				if( zret != Z_OK && zret != Z_STREAM_END )
+					break;
+
+				n = CHUNK - strm.avail_out;
+				if( n && g_fsapi.Write( out, data_out, n ) != (fs_offset_t)n )
+					zret = Z_ERRNO;
+				else if( strm.total_out > MAX_HTTP_DECOMPRESSED_SIZE )
+					zret = Z_DATA_ERROR;
+			}
+			inflateEnd( &strm );
+		}
+
+		if( out )
+			g_fsapi.Close( out );
+		if( zret != Z_OK && zret != Z_STREAM_END )
+		{
+			Con_Printf( S_ERROR "%s: can't decompress %s (%d)\n", __func__, file->path, zret );
+			g_fsapi.Delete( name );
+		}
+		FS_AllowDirectPaths( false );
+
+		Mem_Free( data_in );
+		Mem_Free( data_out );
+		HTTP_FreeFile( file, zret != Z_OK && zret != Z_STREAM_END );
+		return 1;
+	}
+#endif
+
 	byte *data_in = Mem_Malloc( http_mempool, compressed_len + 1 );
 	byte *data_out = Mem_Malloc( http_mempool, decompressed_len + 1 );
 
