@@ -312,7 +312,7 @@ static const keyname_t psp_binds[] =
 { "L1_BUTTON",      K_L1_BUTTON,           "+attack2"        },
 { "R1_BUTTON",      K_R1_BUTTON,           "+attack"         },
 { "MODE",           K_MODE_BUTTON,         "impulse 100"     }, // Select
-{ "START",          K_START_BUTTON,        "escape"          },
+{ "START",          K_START_BUTTON,        "+showscores"     }, // the menu is in the SELECT overlay
 };
 #endif // XASH_PSP
 

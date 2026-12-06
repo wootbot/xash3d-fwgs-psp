@@ -14,5 +14,5 @@ Right : Drop ammo : dropammo
 
 Triangle : Command Menu : +commandmenu
 Circle : Chat : messagemode
-Square : Scores : +showscores
+Square : Main menu : togglemenu
 Cross : Thirdperson : .thirdperson
