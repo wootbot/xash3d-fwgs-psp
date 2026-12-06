@@ -117,8 +117,9 @@ Frame budget at 60 fps (16.7 ms) for the ceiling scene, roughly:
 
 ## Phases (summary; details in [phases.md](Documentation/psp/phases.md))
 
-- **Phase 0 — Setup:** done. Docker build (`scripts/psp/docker-build.sh`), import-stub audit
-  (`scripts/psp/check_stubs.py`), PSPLink PC tools, game PRXs (`docker-build.sh hlsdk`).
+- **Phase 0 — Setup:** done. Native Windows build with pspdev-win (`scripts/psp/msys-build.sh`, since
+  2026-12-08; `docker-build.sh` before), import-stub audit (`scripts/psp/check_stubs.py`), PSPLink PC
+  tools, game PRXs (`msys-build.sh hlsdk`).
   - [ ] Ship the game PRXs with the PSP data (Crow-bar `2603` configs, `extras.pak`).
 - **Phase 1 — Toolchain and engine bring-up:** done, Milestone 1 reached 2026-11-17.
   - [ ] Client identification (`identification.c`): use OpenPSID like the Vita uses its PSID.

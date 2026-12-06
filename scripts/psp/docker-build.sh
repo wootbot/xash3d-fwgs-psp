@@ -75,8 +75,15 @@ do_configure()
 
 do_build()
 {
-	run "python3 waf build"
-	run "rm -rf /out && python3 waf install --destdir=/out >/dev/null"
+	# /src has no .git: the version string (host_ver, the build number) gets the
+	# commit from here (public/wscript), for install too, which builds again
+	local version branch date
+	version=$(git describe --dirty --always)
+	branch=$(git rev-parse --abbrev-ref HEAD)
+	date=$(git log -1 --format=%ci)
+	docker exec -w /src -e XASH_GIT_VERSION="$version" -e XASH_GIT_BRANCH="$branch" \
+		-e XASH_GIT_COMMIT_DATE="$date" "$CONTAINER" \
+		sh -c "python3 waf build && rm -rf /out && python3 waf install --destdir=/out >/dev/null"
 	# copy over, don't wipe: $OUT doubles as the game root served as host0: by usbhostfs
 	# (game data in $OUT/valve, game PRXs from the hlsdk command)
 	mkdir -p "$OUT"

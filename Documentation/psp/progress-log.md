@@ -1529,3 +1529,21 @@ on the server with bots), `cmd follownext 0`, `cmd specmode 4` (first person). S
     preview took left/right). Custom player models were in the default pose (upright, floating): the
     animations on demand were only asked for on `player.mdl`, not the model the player is drawn with.
   - `cl_advertise_engine_in_name` and `r_sprite_lighting` default to 0.
+
+## 2026-12-08 — native Windows build (pspdev-win), no more Docker
+
+- Docker Desktop is to be removed, so the build moved to
+  [pspdev-win](https://github.com/dmang-dev/pspdev-win) v2 (psp-gcc 15.2.0, binutils 2.43, newlib 4.4.0,
+  pspsdk 2026-06-12; MSYS2/Cygwin-hosted): `scripts/psp/msys-build.sh`, same commands as `docker-build.sh`.
+- Pitfalls: (1) the bundle's own `msys-2.0.dll` (3.6.7) next to MSYS2's (3.6.9) breaks pipes, so
+  waf's `psp-gcc -dM -E -` never sees EOF and configure hangs: rename the bundled one. Git Bash's runtime
+  is a third one: the script restarts itself under MSYS2's bash and passes its variables as arguments
+  (Git Bash hands MSYS2 programs ~7 env vars). (2) `libpspsystemctrl_user`/`libpspkubridge` come from
+  the `psp-cfw-sdk` package, which the bundle lacks; its psp-pacman needs MSYS2's libarchive, so the
+  package was extracted by hand. (3) `psp-config` reports `/pspdev` (the build path): hlsdk gets
+  `PSPSDK=` on the make command line.
+- Result: engine full build ~1.5 min (16 cores), incremental 4 s; 150 stubs, 0 unresolved; server
+  42 / client 46 stubs, 0 unresolved. Same section sizes as the Docker build (data/bss identical, text
+  +32 B from different sources); game PRXs +56 B (longer `__FILE__` paths).
+- On the PSP (engine only, Docker-built client PRX): connects to HLDS (GoldSrc protocol), blastcorpse1
+  firefight 45 s at the 60 fps cap (297-300 frames per 5 s, one 279), no errors; looks normal.

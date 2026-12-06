@@ -146,11 +146,17 @@ def build(bld):
 		export_defines = bld.env.EXPORT_DEFINES_LIST,
 		use = 'library_suffix_includes')
 
+	# a build from a copy of the sources without .git (e.g. in a container) can be
+	# given them in XASH_GIT_VERSION, XASH_GIT_BRANCH and XASH_GIT_COMMIT_DATE
+	git_version = os.environ.get('XASH_GIT_VERSION') or bld.env.GIT_VERSION
+	git_branch = os.environ.get('XASH_GIT_BRANCH') or bld.env.GIT_BRANCH
+	git_commit_date = os.environ.get('XASH_GIT_COMMIT_DATE') or bld.env.GIT_COMMIT_DATE
+
 	# build it separately to slightly improve rebuild times
 	bld.stlib(source = 'build_vcs.c',
 		target = 'build_vcs',
 		features = 'format',
-		defines = ['XASH_BUILD_COMMIT=\"%s\"' % bld.env.GIT_VERSION, 'XASH_BUILD_BRANCH=\"%s\"' % bld.env.GIT_BRANCH, 'XASH_BUILD_COMMIT_DATE=\"%s\"' % bld.env.GIT_COMMIT_DATE])
+		defines = ['XASH_BUILD_COMMIT=\"%s\"' % git_version, 'XASH_BUILD_BRANCH=\"%s\"' % git_branch, 'XASH_BUILD_COMMIT_DATE=\"%s\"' % git_commit_date])
 
 	bld.stlib(source = bld.path.ant_glob('*.c', excl='build_vcs.c'),
 		target = 'public',

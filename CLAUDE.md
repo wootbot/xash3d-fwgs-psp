@@ -56,18 +56,25 @@ measurements is `Documentation/psp/progress-log.md` (large: grep it, don't read 
 - `3rdparty/*` are submodules (mainui, library_suffix, ...). Changes there need a fork of that
   submodule — avoid if possible and note it in PLAN.md when unavoidable.
 
-## Building (Docker, no native toolchain)
+## Building (native Windows toolchain, pspdev-win)
 
-There is no Windows toolchain. Builds run in the `pspdev/pspdev:latest` image (GCC 15.x, Alpine).
-Docker Desktop must be in **Linux containers** mode.
+Builds use [pspdev-win](https://github.com/dmang-dev/pspdev-win) (pspdev with psp-gcc 15.2, hosted on
+MSYS2) through **`scripts/psp/msys-build.sh`** (`configure`, `build`, `all`, `hlsdk`, `exec`, `shell`).
+The toolchain folder is in `tools/dbg/README.md`; pass it as `PSPDEV=`. The setup steps are in the
+script's header: MSYS2 with `make python tar git`, the bundle's own `msys-2.0.dll` renamed so it
+uses MSYS2's (otherwise configure hangs), and `psp-cfw-sdk` (kubridge, systemctrl) added by hand.
 
-- Install build deps in the container: `apk add python3 make bash`.
-- Copy the source into the container (e.g. tar into `/src`, excluding `build*`, `reference/`) rather
-  than building on the Windows bind mount — it's much faster and avoids permission/CRLF trouble.
-- Old fork engine: `python3 waf configure -T fast|debug --psp=prx,660,HW --prefix=/out && python3 waf build`
-  → `build/engine/EBOOT.PBP`, `xash.prx`, and `xash` (unstripped ELF, keep it for symbols).
-  The new port should keep the same `--psp=<elf|prx>,<fw>,<SW|HW|ALL>` interface.
-- Game DLLs: in `reference/hlsdk-portable`, `make -f Makefile.psp` → `build/dist/valve/...`.
+- Run it from Git Bash or MSYS2. From Git Bash it restarts itself under MSYS2's bash, because
+  the two MSYS runtimes don't mix. Git Bash hands MSYS2 programs almost no environment variables,
+  so the script passes its own (`PSPDEV PSP_OPTS BUILD_TYPE OUT SRC`) as arguments.
+- `build` runs in-tree (`build/`) and copies the install into `build-psp/` → `EBOOT.PBP`,
+  `xash.prx`, and `xash.elf` (unstripped, keep it for symbols); then it runs the stub audit.
+  The interface is `--psp=<elf|prx>,<fw>,<SW|HW|ALL>` (`PSP_OPTS`, default `prx,660,HW`).
+- `hlsdk [dir]` builds the game DLLs from a clean copy of `reference/hlsdk-portable` (main worktree)
+  in `build/hlsdk` and installs them into `build-psp/valve/`. A full engine build is about 2 min.
+- `psp-config` reports the toolchain's build path (`/pspdev`), not where it is installed. The script passes
+  `PSPSDK=` to make instead. `psp-pacman` doesn't work: it needs MSYS2's libarchive.
+- `scripts/psp/docker-build.sh` (`pspdev/pspdev` image) still works where there is Docker (Linux, CI).
 
 ### Toolchain pitfalls already solved (old fork; re-apply in the new port)
 
@@ -117,7 +124,7 @@ Docker Desktop must be in **Linux containers** mode.
 - Crashes: PSPLink catches exceptions and dumps registers. Map the EPC with `psp-addr2line` on the
   unstripped ELF (`xash`); for game modules subtract the module base from `modlist` and use the
   unstripped `server.elf`/`client.elf`.
-- gdb: `psp-gdb` from the Docker image, `target remote host.docker.internal:10001` (untested end to end).
+- gdb: `psp-gdb` from the toolchain, `target remote localhost:10001` (untested end to end).
 - Games launched from the XMB can't be attached to — reproduce problems under PSPLink.
 - **"Hard freezes" under PSPLink are the USB link dying while Wi-Fi is up** (found 2026-11-18). PSPLink
   stops answering and the game looks frozen, but the PSP keeps running: the main thread is blocked
@@ -137,7 +144,7 @@ Docker Desktop must be in **Linux containers** mode.
     the stick and restarts with it (`sctrlKernelLoadExecVSHMs2`, needs PRO/ARK CFW). With a third
     argument it replaces another game file instead, e.g. `dbgcon.py update <psp ip>
     build-psp/valve/cl_dlls/client_psp_mipsel.prx valve/cl_dlls/client_psp_mipsel.prx` for the
-    client DLL (`scripts/psp/docker-build.sh hlsdk` builds it). The Wi-Fi join is in the background
+    client DLL (`scripts/psp/msys-build.sh hlsdk` builds it). The Wi-Fi join is in the background
     and can take a few minutes (retries with `0x80410106`): wait for output before assuming it failed.
     The game joins again by itself when the link is lost, or when nothing came from the PC for 60 s
     while not in a game (so keep the listener running). Attempts are logged to `wifi.log` in the game
