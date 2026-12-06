@@ -242,7 +242,14 @@ key_modifier_t Platform_GetKeyModifiers( void )
 
 void Platform_EnableTextInput( qboolean enable, int x, int y, int w, int h )
 {
-	// TODO: sceUtilityOsk
+	// The PSP has no system keyboard here (sceUtilityOsk would need its own
+	// GU frame loop), so use the engine's built-in one, driven with the D-pad
+	// and Cross. Key_EnableTextInput only calls us while osk_enable is off
+	// (e.g. archived as 0 in config.cfg): turn it on and hand the request over.
+	if( !osk_enable.value )
+		Cvar_DirectSet( &osk_enable, "1" );
+
+	OSK_EnableTextInput( enable, false );
 }
 
 #endif // XASH_INPUT == INPUT_PSP
