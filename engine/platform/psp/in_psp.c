@@ -14,7 +14,8 @@ GNU General Public License for more details.
 */
 
 /*
-The buttons are gamepad keys, the analog stick turns the view. With HOME held,
+The buttons are gamepad keys, the analog stick turns the view (at a quarter speed
+while R is held). With HOME held,
 buttons send K_AUX16 + index instead, for extra binds.
 The key names match the old PSP port, so its configs keep working.
 */
@@ -191,6 +192,13 @@ void Platform_RunEvents( void )
 
 	x = psp_joymap[buf.Lx];
 	y = psp_joymap[buf.Ly];
+
+	// R held: a quarter of the speed, for aiming
+	if( FBitSet( buf.Buttons, PSP_CTRL_RTRIGGER ))
+	{
+		x /= 4;
+		y /= 4;
+	}
 
 	// the only stick turns the view, right and down are positive
 	if( psp_last_x != x )
