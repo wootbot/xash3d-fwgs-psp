@@ -46,7 +46,7 @@ typedef struct OpusDecoder OpusDecoder;
 #define VOICE_DEFAULT_SILENCE_FRAME_SIZE 160
 
 // GoldSrc voice configuration
-#define GS_MAX_DECOMPRESSED_SAMPLES 32768
+#define GS_MAX_DECOMPRESSED_SAMPLES ( MAX_RAW_SAMPLES / sizeof( int16_t )) // decompress_buffer
 #define GS_DEFAULT_SAMPLE_RATE      24000
 #define GS_DEFAULT_FRAME_SIZE       480
 

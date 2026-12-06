@@ -590,6 +590,18 @@ Voice_ProcessGSData
 Process GoldSrc voice data and return number of samples
 =========================
 */
+// the packet is at any address: no word loads from it, they fault on
+// strict-alignment CPUs (MIPS, like the PSP's)
+static uint16_t Voice_ReadShort( const uint8_t *p )
+{
+	return p[0] | ( p[1] << 8 );
+}
+
+static uint32_t Voice_ReadLong( const uint8_t *p )
+{
+	return p[0] | ( p[1] << 8 ) | ( p[2] << 16 ) | ((uint32_t)p[3] << 24 );
+}
+
 static int Voice_ProcessGSData( int ent, const uint8_t *data, uint32_t size )
 {
 	size_t      samples;
@@ -599,7 +611,11 @@ static int Voice_ProcessGSData( int ent, const uint8_t *data, uint32_t size )
 	if( !data || ent <= 0 || ent > cl.maxclients )
 		return 0;
 
-	uint32_t crc_in_packet = LittleLong( *(uint32_t *)( data + size - sizeof( uint32_t )));
+	// steamid, rate type and value, data type and length, crc
+	if( size < sizeof( uint64_t ) + 1 + sizeof( uint16_t ) + 1 + sizeof( uint16_t ) + sizeof( uint32_t ))
+		return 0;
+
+	uint32_t crc_in_packet = Voice_ReadLong( data + size - sizeof( uint32_t ));
 	uint32_t crc = CRC32_INIT_VALUE;
 	CRC32_ProcessBuffer( &crc, data, size - sizeof( uint32_t ));
 	crc = CRC32_Final( crc );
@@ -620,14 +636,17 @@ static int Voice_ProcessGSData( int ent, const uint8_t *data, uint32_t size )
 	}
 	offset++;
 
-	if( offset + sizeof( uint32_t ) > size - sizeof( uint32_t ))
-		return 0;
-
 	offset += sizeof( uint16_t );
 
 	vpc_type = data[offset++];
-	data_len = LittleShort( *(uint16_t *)( data + offset ));
+	data_len = Voice_ReadShort( data + offset );
 	offset += sizeof( uint16_t );
+
+	if( offset + data_len > size - sizeof( uint32_t ))
+	{
+		Con_Printf( S_WARN "Voice data length exceeds the packet\n" );
+		return 0;
+	}
 
 	if( vpc_type == GS_VPC_VDATA_OPUS_PLC )
 	{
@@ -642,7 +661,7 @@ static int Voice_ProcessGSData( int ent, const uint8_t *data, uint32_t size )
 		opus_offset = 0;
 		while( opus_offset + sizeof( uint32_t ) <= data_len )
 		{
-			uint16_t frame_size = LittleShort( *(uint16_t *)( data + offset + opus_offset ));
+			uint16_t frame_size = Voice_ReadShort( data + offset + opus_offset );
 			opus_offset += sizeof( uint32_t );
 			// if frame size is 0, it means silence
 			if( frame_size == 0 )
@@ -664,6 +683,11 @@ static int Voice_ProcessGSData( int ent, const uint8_t *data, uint32_t size )
 			if( opus_offset + frame_size > data_len )
 			{
 				Con_Printf( S_WARN "Opus frame size exceeds data length\n" );
+				return 0;
+			}
+			if( samples + voice.frame_size > GS_MAX_DECOMPRESSED_SAMPLES )
+			{
+				Con_Printf( S_WARN "Voice buffer overflow\n" );
 				return 0;
 			}
 			int decoded = opus_decode( decoder, data + offset + opus_offset, frame_size,
@@ -931,7 +955,7 @@ static void Voice_StartChannel( uint samples, byte *data, int entnum )
 	}
 
 	SND_ForceInitMouth( entnum );
-	S_RawEntSamples( entnum, samples, voice.samplerate, voice.width, VOICE_PCM_CHANNELS, data, bound( 0, 255 * voice_scale.value, 255 ), ATTN_NONE );
+	S_RawEntSamples( entnum, samples, voice.samplerate, voice.width, VOICE_PCM_CHANNELS, data, bound( 0, 255 * voice_scale.value, 255 * 16 ), ATTN_NONE );
 	Voice_Status( entnum, true );
 }
 
@@ -996,17 +1020,19 @@ void Voice_AddIncomingData( int ent, const byte *data, uint size, uint frames )
 			if( ofs + sizeof( uint16_t ) > size )
 				break;
 
-			compressed_size = *(const uint16_t *)( data + ofs );
+			compressed_size = Voice_ReadShort( data + ofs );
 			ofs += sizeof( uint16_t );
 
-			// no frame data
-			if( ofs + compressed_size > size )
+			// no frame data, or no room for it
+			if( ofs + compressed_size > size || samples + voice.frame_size > GS_MAX_DECOMPRESSED_SAMPLES )
 				break;
 
 			frame_samples = opus_custom_decode( voice.decoders[playernum], data + ofs, compressed_size,
 							    (int16_t *)voice.decompress_buffer + samples, voice.frame_size );
 
 			ofs += compressed_size;
+			if( frame_samples < 0 )
+				break;
 			samples += frame_samples;
 		}
 	}
