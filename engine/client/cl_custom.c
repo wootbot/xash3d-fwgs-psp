@@ -52,10 +52,10 @@ qboolean CL_HasResourceFile( const resource_t *pResource, const char *filepath )
 	//
 	// comparing against a wrapped nDownloadSize (it's sent as a signed 24-bit value, see SV_SendResource) is harmless here, as wrapping only ever makes it smaller
 #if XASH_PSP
-	// maps from download servers often have their entity lump stripped, so they're smaller than the server's copy
-	// but still playable (the map checksum skips entities in multiplayer): don't download them again on every connect
-	if( !Q_stricmp( COM_FileExtension( filepath ), "bsp" ))
-		size = -1;
+	// never download a file again for its size: maps from download servers often have their entity lump
+	// stripped (the map checksum skips entities in multiplayer), and the PSP's models and other files
+	// may be made smaller on purpose. Only a missing file is downloaded
+	size = -1;
 #endif
 	if( size >= 0 && size < pResource->nDownloadSize )
 	{
