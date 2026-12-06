@@ -1081,6 +1081,11 @@ static void Host_InitCommon( int argc, char **argv, const char *progname, qboole
 	// always enable console for Quake and dedicated
 	if( !host.allow_console && ( Host_IsDedicated() || Sys_CheckParm( "-console" ) || !Q_strnicmp( exename, "quake", 5 )))
 		host.allow_console = true;
+#if XASH_PSP
+	// the Wi-Fi debug console gets nothing without it
+	if( Sys_CheckParm( "-dbgcon" ))
+		host.allow_console = true;
+#endif
 
 	// member console allowing
 	host.allow_console_init = host.allow_console;
