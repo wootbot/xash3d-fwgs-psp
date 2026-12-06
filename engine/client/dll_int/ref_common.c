@@ -811,7 +811,11 @@ qboolean R_Init( void )
 	Cvar_Get( "traceralpha", "0.5", 0, "tracer alpha amount ( 0 - 1.0 )" );
 
 	Cvar_Get( "r_sprite_lerping", "1", FCVAR_ARCHIVE, "enables sprite animation lerping" );
+#if XASH_PSP
+	Cvar_Get( "r_sprite_lighting", "0", FCVAR_ARCHIVE, "enables sprite lighting (blood etc)" );
+#else
 	Cvar_Get( "r_sprite_lighting", "1", FCVAR_ARCHIVE, "enables sprite lighting (blood etc)" );
+#endif
 
 	Cvar_Get( "r_drawviewmodel", "1", 0, "draw firstperson weapon model" );
 	Cvar_Get( "r_glowshellfreq", "2.2", 0, "glowing shell frequency update" );

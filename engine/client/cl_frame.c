@@ -1074,6 +1074,65 @@ void CL_DrawPlaceholders( void )
 
 	ref.dllFuncs.CullFace( TRI_FRONT );
 }
+
+/*
+=============
+CL_PlayerOwnModel
+
+the model a player is drawn with, models/player/<model>/<model>.mdl, once the
+renderer has loaded it (R_StudioSetupPlayerModel); NULL until then
+=============
+*/
+static model_t *CL_PlayerOwnModel( int playernum )
+{
+	static model_t *cache[MAX_CLIENTS];
+	const player_info_t *info;
+	char path[MAX_QPATH];
+
+	if( playernum < 0 || playernum >= cl.maxclients || playernum >= MAX_CLIENTS )
+		return NULL;
+
+	info = &cl.players[playernum];
+	if( !info->model[0] )
+		return NULL;
+
+	Q_snprintf( path, sizeof( path ), "models/player/%s/%s.mdl", info->model, info->model );
+
+	if( cache[playernum] && !Q_stricmp( cache[playernum]->name, path ))
+		return cache[playernum];
+
+	cache[playernum] = NULL;
+	for( int i = 0; ; i++ )
+	{
+		model_t *mod = Mod_PSPKnown( i );
+
+		if( !mod )
+			break;
+
+		if( !Q_stricmp( mod->name, path ))
+		{
+			cache[playernum] = mod;
+			break;
+		}
+	}
+
+	return cache[playernum];
+}
+
+// the animations a player (or a corpse of one) plays, on the model it's drawn with
+static void CL_UsePlayerSequences( const cl_entity_t *ent, model_t *mod, int playernum )
+{
+	Mod_UseSequence( mod, ent->curstate.sequence );
+	Mod_UseSequence( mod, ent->latched.prevsequence );
+
+	if( ent->player )
+	{
+		Mod_UseSequence( mod, ent->curstate.gaitsequence );
+		// the client library works out the legs' own (StudioProcessGait)
+		if( playernum >= 0 && playernum < cl.maxclients )
+			Mod_UseSequence( mod, cl.players[playernum].gaitsequence );
+	}
+}
 #endif
 
 /*
@@ -1113,14 +1172,22 @@ qboolean CL_AddVisibleEntity( cl_entity_t *ent, int entityType )
 	}
 
 	// their animations are loaded as they are played
-	Mod_UseSequence( ent->model, ent->curstate.sequence );
-	Mod_UseSequence( ent->model, ent->latched.prevsequence );
-	if( ent->player )
+	if( ent->player || ent->curstate.renderfx == kRenderFxDeadPlayer )
 	{
-		Mod_UseSequence( ent->model, ent->curstate.gaitsequence );
-		// the client library works out the legs' own (StudioProcessGait)
-		if( ent->index > 0 && ent->index <= cl.maxclients )
-			Mod_UseSequence( ent->model, cl.players[ent->index - 1].gaitsequence );
+		// a corpse is drawn as the player in renderamt
+		const int playernum = ent->player ? ent->index - 1 : ent->curstate.renderamt - 1;
+		model_t *own = CL_PlayerOwnModel( playernum );
+
+		CL_UsePlayerSequences( ent, ent->model, playernum );
+
+		// and players with a model of their own are drawn with that one
+		if( own && own != ent->model )
+			CL_UsePlayerSequences( ent, own, playernum );
+	}
+	else
+	{
+		Mod_UseSequence( ent->model, ent->curstate.sequence );
+		Mod_UseSequence( ent->model, ent->latched.prevsequence );
 	}
 #endif
 

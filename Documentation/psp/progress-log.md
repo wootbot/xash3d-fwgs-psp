@@ -1519,3 +1519,13 @@ on the server with bots), `cmd follownext 0`, `cmd specmode 4` (first person). S
     ref_gl (up to 4/3, same pass), and a lightmap byte is now one of 8 per map tints (k-means over the
     luxels' hues at load) times 32 brightness levels rounded up, instead of 3-3-2 bits. The user: "the
     lighting looks much better".
+- 2026-12-06: **Controls, scoreboard, menus, player models** (tested on the PSP, online):
+  - SELECT opens an action overlay (`psp_select.txt` in the game directory: button, text, command), drawn
+    over the game just above the HUD. The d-pad picks from the open weapon menu.
+  - Scoreboard laid out like the PC's VGUI one (server name, SCORE/DEATHS/LATENCY, team colours, own row
+    and killer highlighted), in the small console font, not shown on death.
+  - Server text menus: `\w \y \r \d \R` colour codes; Right starts d-pad picking (up/down, R picks, L closes).
+  - Multiplayer > Customize: the model list was empty-looking (no model set, 8.3 names in capitals, the
+    preview took left/right). Custom player models were in the default pose (upright, floating): the
+    animations on demand were only asked for on `player.mdl`, not the model the player is drawn with.
+  - `cl_advertise_engine_in_name` and `r_sprite_lighting` default to 0.
