@@ -33,6 +33,7 @@ CVAR_DEFINE_AUTO( gl_depthoffset, "256.0", FCVAR_GLCONFIG, "depth offset for dec
 CVAR_DEFINE_AUTO( gl_polyoffset, "2", FCVAR_GLCONFIG, "polygon offset for decals" );
 CVAR_DEFINE_AUTO( gl_polyoffset_bmodels, "2", FCVAR_GLCONFIG, "polygon offset for brush models" );
 CVAR_DEFINE_AUTO( gl_nosort, "0", FCVAR_GLCONFIG, "disable sorting of translucent surfaces" );
+CVAR_DEFINE_AUTO( gl_overbright, "1", FCVAR_GLCONFIG, "lightmaps brighten textures up to 4/3, like ref_gl (from the next map)" );
 CVAR_DEFINE_AUTO( gl_test, "0", 0, "engine developer cvar for quick testing new features" );
 CVAR_DEFINE_AUTO( gl_subdivide_size, "256.0", FCVAR_GLCONFIG, "the division value for the sky brushes" );
 CVAR_DEFINE_AUTO( gl_fog, "1", FCVAR_GLCONFIG, "allow for rendering fog using built-in GU fog implementation" );
@@ -378,6 +379,7 @@ static void GL_InitCommands( void )
 	gEngfuncs.Cvar_RegisterVariable( &gl_polyoffset );
 	gEngfuncs.Cvar_RegisterVariable( &gl_polyoffset_bmodels );
 	gEngfuncs.Cvar_RegisterVariable( &gl_nosort );
+	gEngfuncs.Cvar_RegisterVariable( &gl_overbright );
 	gEngfuncs.Cvar_RegisterVariable( &gl_test );
 	gEngfuncs.Cvar_RegisterVariable( &gl_subdivide_size );
 	gEngfuncs.Cvar_RegisterVariable( &gl_fog );

@@ -848,7 +848,12 @@ void R_EntityDynamicLight( cl_entity_t *ent, alight_t *plight, qboolean draw_wor
 	// two software calls per light on FPUs without doubles (PSP)
 	const float ftime = time;
 
+#if XASH_PSP
+	// with r_dynamic 0 the engine only makes the flashlight's dlight (CL_AllocDlight)
+	for( uint lnum = 0; lnum < MAX_DLIGHTS; lnum++ )
+#else
 	for( uint lnum = 0; lnum < MAX_DLIGHTS && r_dynamic->value; lnum++ )
+#endif
 	{
 		const dlight_t *dl = &gp_dlights[lnum];
 

@@ -1508,3 +1508,14 @@ on the server with bots), `cmd follownext 0`, `cmd specmode 4` (first person). S
 - 2026-11-28: **Session heap 4.5 MB** (map heap 31.5 MB). The same round: 3.0-3.5 MB in use, peaks 3.5-3.92 MB,
   largest free block 668 KB, no block in the other heap, every online map's heap empty and made again, the
   temp entities at the same address.
+- 2026-12-06: **Menu, flashlight, lightmaps** (tested on the PSP, online):
+  - Menu: text input with the engine's OSK (`Platform_EnableTextInput`). Main menu buttons are plain text:
+    the bitmap atlas (512x1024, over the GE's limit) and the heavy blur font (a 256x512 page, halved,
+    looked corrupted) are gone. Favorite servers are saved when they change (an added server was dropped
+    on save, and a restart from a game lost new ones). `-dbgcon` turns the console on.
+  - The flashlight works again with `r_dynamic 0`: other dlights get a slot the renderer never sees.
+  - No download again for a file of another size (only missing files).
+  - Lightmaps were darker than on the PC and changed hue as the light faded: `gl_overbright 1` as in
+    ref_gl (up to 4/3, same pass), and a lightmap byte is now one of 8 per map tints (k-means over the
+    luxels' hues at load) times 32 brightness levels rounded up, instead of 3-3-2 bits. The user: "the
+    lighting looks much better".

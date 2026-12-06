@@ -19,7 +19,7 @@ Differences from ref_gl's gl_rsurf.c:
 - polygons are stored as gu_poly_t: numverts texture vertices followed by numverts lightmap
   vertices, both in the GU_TEXTURE_32BITF | GU_VERTEX_32BITF layout, so they are drawn straight
   from memory (and clipped against the guard band when needed, see gu_clipping.c)
-- lightmaps are stored in LIGHTMAP_FORMAT (8-bit RGB 332 by default) and drawn in a separate
+- lightmaps are stored in LIGHTMAP_FORMAT (8-bit tint and level by default, LM_Encode) and drawn in a separate
   multiplicative pass, there's no overbright
 - no VBO, no lightmapped water, no ripples, no wireframe
 */
@@ -321,7 +321,9 @@ every render pass applies new fog layer, resulting in wrong fog color
 recalculate fog color for current pass count
 ===============================
 */
-static void GL_SetupFogColorForSurfacesEx( int passes )
+static qboolean lm_overbright; // gl_overbright of this map, see R_LmLightScale
+
+static void GL_SetupFogColorForSurfacesEx( int passes, qboolean lightmaps )
 {
 	if( !glState.isFogEnabled )
 		return;
@@ -339,12 +341,21 @@ static void GL_SetupFogColorForSurfacesEx( int passes )
 	fogColor[1] = pow( RI.fogColor[1] / div, ( 1.0f / factor ));
 	fogColor[2] = pow( RI.fogColor[2] / div, ( 1.0f / factor ));
 
+	// the lightmap pass adds its colour twice (R_BlendLightmaps), as ref_gl
+	if( lm_overbright && lightmaps )
+		VectorScale( fogColor, 0.5f, fogColor );
+
 	sceGuFog( glState.fogStart, glState.fogEnd, GUCOLOR3FV( fogColor ));
 }
 
 void GL_SetupFogColorForSurfaces( void )
 {
-	GL_SetupFogColorForSurfacesEx( r_detailtextures.value ? 3 : 2 );
+	GL_SetupFogColorForSurfacesEx( r_detailtextures.value ? 3 : 2, false );
+}
+
+static void GL_SetupFogColorForLightmaps( void )
+{
+	GL_SetupFogColorForSurfacesEx( r_detailtextures.value ? 3 : 2, true );
 }
 
 void GL_ResetFogColor( void )
@@ -705,6 +716,60 @@ static texture_t *R_TextureAnimation( msurface_t *s )
 }
 
 /*
+gl_overbright as in ref_gl (its default, and how the PC draws): lightmaps built with
+a smaller scale, drawn at 2/3 and added twice (dst * lm + lm * dst), so the light
+brightens a texture up to 4/3 instead of only darkening it. Latched when a world
+loads (R_PrebuildLightmaps): the pages and the lightmap pass must agree
+*/
+#if LIGHTMAP_BPP == 1
+/*
+a lightmap byte is a tint and a brightness level (tint * LM_LEVELS + level), the CLUT
+of every lightmap has their colours (lm_pal). With 3-3-2 bits each channel crossed its
+steps somewhere else, so the hue jumped as the light faded; here a luxel keeps its
+tint and only the level follows its brightest channel, rounded up (only 0 is black).
+The tints are the map's own light colours (R_LmPalette)
+*/
+#define LM_LEVELS	32
+#define LM_TINTS	8
+
+static int	lm_tint[LM_TINTS][3];	// the brightest channel is 256
+static byte	lm_pal[256][3];		// what the CLUT has
+
+static byte LM_Encode( int r, int g, int b )
+{
+	const int v = Q_max( r, Q_max( g, b ));
+
+	if( v <= 0 )
+		return 0;
+
+	const int inv = ( 256 << 16 ) / v;
+	const int cr = r * inv >> 16, cg = g * inv >> 16, cb = b * inv >> 16;
+	int best = 0, bestd = INT_MAX;
+
+	for( int t = 0; t < LM_TINTS; t++ )
+	{
+		const int dr = cr - lm_tint[t][0], dg = cg - lm_tint[t][1], db = cb - lm_tint[t][2];
+		const int d = dr * dr + dg * dg + db * db;
+
+		if( d < bestd )
+		{
+			bestd = d;
+			best = t;
+		}
+	}
+
+	return best * LM_LEVELS + ( v * ( LM_LEVELS - 1 ) + 254 ) / 255;
+}
+#endif
+
+static int R_LmLightScale( void )
+{
+	if( lm_overbright )
+		return 256;
+	return ( pow( 2.0f, 1.0f / v_lightgamma->value ) * 256 ) + 0.5;
+}
+
+/*
 ===============
 R_AddDynamicLights
 ===============
@@ -889,7 +954,7 @@ static void LM_UploadBlock( qboolean dynamic )
 #if XASH_PSP && LIGHTMAP_BPP == 1
 /*
 the light of a world surface whose light data R_PrebuildLightmaps dropped: its
-page, the dynamic lights go on top of that (their own light in a 332 pixel)
+page, the dynamic lights go on top of that (their own light in a lightmap pixel)
 */
 static const gl_texture_t *R_PrebuiltPage( const msurface_t *surf )
 {
@@ -939,7 +1004,7 @@ static void R_BuildLightMap( const msurface_t *surf, byte *restrict dest, int st
 	const int size = smax * tmax;
 
 	// no overbright: lightmaps are multiplied with the textures in a separate pass
-	const int lightscale = ( pow( 2.0f, 1.0f / v_lightgamma->value ) * 256 ) + 0.5;
+	const int lightscale = R_LmLightScale();
 
 	int map;
 	qboolean init = false;
@@ -1018,7 +1083,7 @@ static void R_BuildLightMap( const msurface_t *surf, byte *restrict dest, int st
 			if( page )
 			{
 				const int lm = R_PrebuiltLuxel( page, surf->light_s + s, surf->light_t + t );
-				const int base[3] = { ( lm & 7 ) * 255 / 7, (( lm >> 3 ) & 7 ) * 255 / 7, ( lm >> 6 ) * 255 / 3 };
+				const byte *base = lm_pal[lm];
 
 				for( int i = 0; i < 3; i++ )
 					color[i] = Q_min( 255, base[i] + Q_max( 0, color[i] - nolight ));
@@ -1026,9 +1091,7 @@ static void R_BuildLightMap( const msurface_t *surf, byte *restrict dest, int st
 #endif
 
 #if LIGHTMAP_BPP == 1
-			dst[0]  = ( color[0] >> 5 ) & 0x07;
-			dst[0] |= ( color[1] >> 2 ) & 0x38;
-			dst[0] |= ( color[2]      ) & 0xc0;
+			dst[0] = LM_Encode( color[0], color[1], color[2] );
 #elif LIGHTMAP_BPP == 2
 			dst[0]  = ( color[0] >> 3 ) & 0x1f;
 			dst[0] |= ( color[1] << 3 ) & 0xe0;
@@ -3954,7 +4017,7 @@ static void R_BlendLightmaps( void )
 	if( !R_HasLightmap() )
 		return;
 
-	GL_SetupFogColorForSurfaces();
+	GL_SetupFogColorForLightmaps();
 
 	if( !r_lightmap->value )
 		sceGuEnable( GU_BLEND );
@@ -3965,9 +4028,18 @@ static void R_BlendLightmaps( void )
 	// lightmapped solid surfaces: dst * lightmap
 	sceGuDepthMask( GU_TRUE ); // no depth writes
 	sceGuDepthFunc( GU_EQUAL );
-	sceGuBlendFunc( GU_ADD, GU_FIX, GU_SRC_COLOR, GUBLEND0, 0 );
+	if( lm_overbright )
+	{
+		// dst * lm * 2/3 twice: up to 4/3 of the texture (ref_gl's gl_overbright without VBO)
+		sceGuBlendFunc( GU_ADD, GU_DST_COLOR, GU_SRC_COLOR, 0, 0 );
+		sceGuColor( 0xffaaaaaa );
+	}
+	else
+	{
+		sceGuBlendFunc( GU_ADD, GU_FIX, GU_SRC_COLOR, GUBLEND0, 0 );
+		sceGuColor( 0xffffffff );
+	}
 	sceGuTexFunc( GU_TFX_MODULATE, GU_TCC_RGBA );
-	sceGuColor( 0xffffffff );
 
 	// render static lightmaps first
 	for( int i = 0; i < MAX_LIGHTMAPS; i++ )
@@ -3993,7 +4065,8 @@ static void R_BlendLightmaps( void )
 #endif
 
 	// render dynamic lightmaps
-	if( r_dynamic->value && gl_lms.dynamic_surfaces )
+	// r_dynamic 0 only keeps the flashlight (CL_AllocDlight): R_CheckLightMap decides
+	if( gl_lms.dynamic_surfaces )
 	{
 		LM_InitBlock();
 
@@ -4117,7 +4190,7 @@ static void R_RenderDetails( void )
 	if( !R_SeparatePassActive( &draw_details ))
 		return;
 
-	GL_SetupFogColorForSurfacesEx( 3 );
+	GL_SetupFogColorForSurfacesEx( 3, false );
 
 	sceGuEnable( GU_BLEND );
 	sceGuBlendFunc( GU_ADD, GU_DST_COLOR, GU_SRC_COLOR, 0, 0 );
@@ -4207,11 +4280,12 @@ static void R_RenderDecalsForSurface( msurface_t *fa, int cull_type )
 
 static qboolean R_CheckLightMap( msurface_t *fa )
 {
-	if( unlikely( !r_dynamic->value ))
-		return false;
-
+	// with r_dynamic 0 the engine only makes the flashlight's dlight
 	if( fa->dlightframe == tr.framecount )
 		return true; // dlighted surfaces are always dynamic
+
+	if( unlikely( !r_dynamic->value ))
+		return false;
 
 #if XASH_PSP
 	if( lm_prebuilt && lm_prebuilt == WORLDMODEL )
@@ -5777,7 +5851,7 @@ static void R_PrebuildDarkStyles( const model_t *mod )
 #if LIGHTMAP_BPP == 1
 /*
 the switchable lights of a prebuilt map (styles 32 and up: deluge_beta_v3's key
-lights). A surface they reach keeps its light without them (332 pixels) and, per
+lights). A surface they reach keeps its light without them (lightmap pixels) and, per
 style, a byte a luxel (the brightest channel) with the layer's color. When the
 server switches a style its surfaces are built again into their pages
 */
@@ -5786,7 +5860,7 @@ server switches a style its surfaces are built again into their pages
 typedef struct
 {
 	msurface_t	*surf;
-	byte		*base;		// 332 pixels without the layers, then the layers
+	byte		*base;		// lightmap pixels without the layers, then the layers
 	byte		color[MAXLIGHTMAPS][3];
 	byte		style[MAXLIGHTMAPS];
 	byte		numlayers;
@@ -5795,12 +5869,7 @@ typedef struct
 static lm_switch_t	*lm_switch;
 static int		lm_numswitch;
 static int		lm_switchvalue[MAX_LIGHTSTYLES];	// the values the pages have
-static int		lm_switchlevel[3][8];		// a 332 level back to the light scale
-
-static int R_LmLightScale( void )
-{
-	return ( pow( 2.0f, 1.0f / v_lightgamma->value ) * 256 ) + 0.5;
-}
+static uint16_t		lm_invgamma[256];		// a colour back to the light scale (R_LmGamma)
 
 // the light scale (bl * lightscale >> 14) to a color, as R_BuildLightMap
 static int R_LmGamma( int c )
@@ -5813,7 +5882,158 @@ static byte R_LmPack( const int c[3] )
 {
 	const int r = R_LmGamma( c[0] ), g = R_LmGamma( c[1] ), b = R_LmGamma( c[2] );
 
-	return (( r >> 5 ) & 0x07 ) | (( g >> 2 ) & 0x38 ) | ( b & 0xc0 );
+	return LM_Encode( r, g, b );
+}
+
+/*
+the tints of a map's lightmaps (LM_Encode): its light colours, from a histogram of
+the luxels' hues (the brightest channel 256, 8 steps a channel) weighted by their
+brightness, grouped into LM_TINTS by k-means, starting from white and then each time
+the hue the tints so far fit worst. Then the CLUT of all lightmaps
+*/
+#define LM_HUEBINS	8
+
+static void R_LmPalette( const model_t *mod )
+{
+	static const int deftint[LM_TINTS][3] =
+	{
+	{ 256, 256, 256 }, { 256, 218, 166 }, { 192, 218, 256 }, { 256, 154, 64 },
+	{ 256, 77, 64 }, { 115, 256, 102 }, { 90, 115, 256 }, { 256, 256, 115 },
+	};
+	float weight[LM_HUEBINS * LM_HUEBINS * LM_HUEBINS] = { 0 };
+	float sum[LM_HUEBINS * LM_HUEBINS * LM_HUEBINS][3] = { 0 };
+	const int lightscale = R_LmLightScale();
+	const uint scale = ( 'm' - 'a' ) * 22; // the normal style, as R_PrebuildLightmaps
+	int numbins = 0;
+
+	memcpy( lm_tint, deftint, sizeof( lm_tint ));
+
+	for( int i = 0; mod && mod->lightdata && i < mod->numsurfaces; i++ )
+	{
+		const msurface_t *surf = &mod->surfaces[i];
+
+		if( !surf->samples || surf->styles[0] >= 255 )
+			continue;
+
+		const int size = R_SurfaceLightSize( surf );
+
+		for( int k = 0; k < size; k++ )
+		{
+			const color24 *lm = &surf->samples[k];
+			const int c[3] = {
+				R_LmGamma( lm->r * scale * lightscale >> 14 ),
+				R_LmGamma( lm->g * scale * lightscale >> 14 ),
+				R_LmGamma( lm->b * scale * lightscale >> 14 ) };
+			const int v = Q_max( c[0], Q_max( c[1], c[2] ));
+
+			if( v < 8 )
+				continue; // too dark to show a hue
+
+			int bin = 0;
+			for( int ch = 0; ch < 3; ch++ )
+				bin = bin * LM_HUEBINS + ( c[ch] * ( LM_HUEBINS - 1 ) + v / 2 ) / v;
+
+			if( weight[bin] == 0.0f )
+				numbins++;
+			weight[bin] += v;
+			for( int ch = 0; ch < 3; ch++ )
+				sum[bin][ch] += c[ch] * 256.0f; // the hue (c * 256 / v) weighted by v
+		}
+	}
+
+	if( numbins >= LM_TINTS )
+	{
+		float tint[LM_TINTS][3], ( *hue )[3] = sum;
+		const int nbins = LM_HUEBINS * LM_HUEBINS * LM_HUEBINS;
+
+		for( int b = 0; b < nbins; b++ )
+		{
+			if( weight[b] > 0.0f )
+				VectorScale( sum[b], 1.0f / weight[b], hue[b] );
+		}
+
+		// seeds: white, then the hue that the seeds so far fit worst
+		VectorSet( tint[0], 256.0f, 256.0f, 256.0f );
+		for( int t = 1; t < LM_TINTS; t++ )
+		{
+			float worst = -1.0f;
+			int pick = 0;
+
+			for( int b = 0; b < nbins; b++ )
+			{
+				float best = 1e30f;
+
+				if( weight[b] <= 0.0f )
+					continue;
+
+				for( int u = 0; u < t; u++ )
+				{
+					vec3_t d;
+					VectorSubtract( hue[b], tint[u], d );
+					best = Q_min( best, DotProduct( d, d ));
+				}
+
+				if( best * weight[b] > worst )
+				{
+					worst = best * weight[b];
+					pick = b;
+				}
+			}
+			VectorCopy( hue[pick], tint[t] );
+		}
+
+		for( int iter = 0; iter < 10; iter++ )
+		{
+			float tsum[LM_TINTS][3] = { 0 }, tweight[LM_TINTS] = { 0 };
+
+			for( int b = 0; b < nbins; b++ )
+			{
+				float best = 1e30f;
+				int pick = 0;
+
+				if( weight[b] <= 0.0f )
+					continue;
+
+				for( int t = 0; t < LM_TINTS; t++ )
+				{
+					vec3_t d;
+					VectorSubtract( hue[b], tint[t], d );
+					if( DotProduct( d, d ) < best )
+					{
+						best = DotProduct( d, d );
+						pick = t;
+					}
+				}
+				tweight[pick] += weight[b];
+				VectorMA( tsum[pick], weight[b], hue[b], tsum[pick] );
+			}
+
+			for( int t = 0; t < LM_TINTS; t++ )
+			{
+				if( tweight[t] > 0.0f )
+					VectorScale( tsum[t], 1.0f / tweight[t], tint[t] );
+			}
+		}
+
+		// the brightest channel back to 256: a level is its brightest channel
+		for( int t = 0; t < LM_TINTS; t++ )
+		{
+			const float m = Q_max( tint[t][0], Q_max( tint[t][1], tint[t][2] ));
+
+			for( int ch = 0; ch < 3; ch++ )
+				lm_tint[t][ch] = m > 0.0f ? (int)( tint[t][ch] * 256.0f / m + 0.5f ) : 256;
+		}
+	}
+
+	for( int t = 0; t < LM_TINTS; t++ )
+	{
+		for( int l = 0; l < LM_LEVELS; l++ )
+		{
+			for( int ch = 0; ch < 3; ch++ )
+				lm_pal[t * LM_LEVELS + l][ch] = Q_min( 255, ( l * 255 / ( LM_LEVELS - 1 )) * lm_tint[t][ch] >> 8 );
+		}
+	}
+	GL_SetLightmapPalette( &lm_pal[0][0] );
 }
 
 static qboolean R_LmSwitchLayer( const msurface_t *surf, int map, int size )
@@ -5939,27 +6159,21 @@ static void R_PrebuildSwitches( model_t *mod )
 
 	memcpy( lm_switchvalue, g_lightstylevalue, sizeof( lm_switchvalue ));
 
-	// the middle of the light scale of each 332 level (red and green 3 bits, blue 2)
-	for( int ch = 0; ch < 3; ch++ )
+	// the middle of the light scale of each colour, for the base pixels (lm_pal)
+	int lo[256], hi[256];
+
+	for( int v = 0; v < 256; v++ )
+		lo[v] = hi[v] = -1;
+	for( int c = 0; c < 1024; c++ )
 	{
-		const int shift = ch == 2 ? 6 : 5;
+		const int v = R_LmGamma( c );
 
-		for( int lvl = 0; lvl < 8; lvl++ )
-		{
-			int lo = -1, hi = -1;
-
-			for( int c = 0; c < 1024; c++ )
-			{
-				if(( R_LmGamma( c ) >> shift ) == lvl )
-				{
-					if( lo < 0 )
-						lo = c;
-					hi = c;
-				}
-			}
-			lm_switchlevel[ch][lvl] = lo < 0 ? ( lvl ? lm_switchlevel[ch][lvl - 1] : 0 ) : ( lo + hi ) / 2;
-		}
+		if( lo[v] < 0 )
+			lo[v] = c;
+		hi[v] = c;
 	}
+	for( int v = 0; v < 256; v++ )
+		lm_invgamma[v] = lo[v] < 0 ? ( v ? lm_invgamma[v - 1] : 0 ) : ( lo[v] + hi[v] ) / 2;
 
 	gEngfuncs.Con_Reportf( "%s: %d surfaces, %d KB\n", __func__, lm_numswitch, (int)( count * sizeof( *lm_switch ) + bytes ) >> 10 );
 }
@@ -6020,7 +6234,7 @@ static void R_PrebuiltSwitch( void )
 			for( int s = 0; s < smax; s++, k++ )
 			{
 				const byte b = sw->base[k];
-				int c[3] = { lm_switchlevel[0][b & 7], lm_switchlevel[1][( b >> 3 ) & 7], lm_switchlevel[2][b >> 6] };
+				int c[3] = { lm_invgamma[lm_pal[b][0]], lm_invgamma[lm_pal[b][1]], lm_invgamma[lm_pal[b][2]] };
 
 				for( int n = 0; n < sw->numlayers; n++ )
 				{
@@ -6054,6 +6268,12 @@ static void R_PrebuiltSwitch( void ) { }
 void R_PrebuildLightmaps( model_t *mod )
 {
 	int total = 0, kept = 0;
+
+	// for the whole map: the pages are built with its light scale
+	lm_overbright = gl_overbright.value != 0.0f;
+#if LIGHTMAP_BPP == 1
+	R_LmPalette( mod );
+#endif
 
 	lm_prebuilt = NULL;
 	lm_numswitch = 0;

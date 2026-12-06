@@ -3169,7 +3169,36 @@ CL_AllocDlight
 
 ===============
 */
+#if XASH_PSP
+static dlight_t *CL_AllocDlightSlot( int key );
+
+/*
+r_dynamic 0 (the PSP default, see R_Init) is for the cost of muzzle flashes and
+explosions: their lights go to a slot the renderer never sees. The flashlight
+takes CL_AllocDlightSlot and stays on
+*/
 dlight_t *CL_AllocDlight( int key )
+{
+	static dlight_t unused;
+	static convar_t *r_dynamic;
+
+	if( !r_dynamic )
+		r_dynamic = Cvar_FindVar( "r_dynamic" );
+
+	if( r_dynamic && !r_dynamic->value )
+	{
+		memset( &unused, 0, sizeof( unused ));
+		unused.key = key;
+		return &unused;
+	}
+
+	return CL_AllocDlightSlot( key );
+}
+
+static dlight_t *CL_AllocDlightSlot( int key )
+#else
+dlight_t *CL_AllocDlight( int key )
+#endif
 {
 	dlight_t	*dl;
 	int	i;
@@ -3358,7 +3387,11 @@ static void CL_UpdateFlashlight( cl_entity_t *ent )
 	trace = CL_TraceLine( vecSrc, vecEnd, PM_STUDIO_BOX );
 
 	// update flashlight endpos
+#if XASH_PSP
+	dl = CL_AllocDlightSlot( ent->index );
+#else
 	dl = CL_AllocDlight( ent->index );
+#endif
 #if 1
 	hit = CL_GetEntityByIndex( clgame.pmove->physents[trace.ent].info );
 	if( hit && hit->model && ( hit->model->type == mod_alias || hit->model->type == mod_studio ))

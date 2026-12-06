@@ -3361,7 +3361,8 @@ static void R_StudioMeLights( mebones_frame_t *frame )
 	frame->gamma = FBitSet( gp_host->features, ENGINE_LINEAR_GAMMA_SPACE ) ? NULL : tr.lightgammatable;
 
 	frame->numdlights = 0;
-	for( int i = 0; i < MAX_DLIGHTS && r_dynamic->value; i++ )
+	// with r_dynamic 0 the engine only makes the flashlight's dlight
+	for( int i = 0; i < MAX_DLIGHTS; i++ )
 	{
 		const dlight_t *dl = &gp_dlights[i];
 		medlight_t *l = &frame->dlights[frame->numdlights];

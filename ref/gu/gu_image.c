@@ -53,6 +53,8 @@ static gl_texture_t*	gl_texturesHashTable[TEXTURES_HASH_SIZE];
 static uint		gl_numTextures;
 static uint		gl_freeTexture;	// no free slot below this one (GL_AllocTexture)
 static byte*		gl_palette_332 = NULL;
+static byte*		gl_palette_lm = NULL;	// right after gl_palette_332: the lightmaps' (GL_SetLightmapPalette)
+#define GL_SHARED_PALETTE( p )	(( p ) == gl_palette_332 || ( p ) == gl_palette_lm )
 uint			gl_texframe[MAX_TEXTURES];
 uint			gl_texgen;
 
@@ -906,7 +908,7 @@ private CLUT of the texture, VRAM first
 */
 static void GL_AllocPalette( gl_texture_t *tex )
 {
-	if( tex->dstPalette && tex->dstPalette != gl_palette_332 )
+	if( tex->dstPalette && !GL_SHARED_PALETTE( tex->dstPalette ) )
 		return;
 
 	qboolean inVRAM; // GL_FreePalette checks the address
@@ -923,7 +925,7 @@ GL_FreePalette / GL_Use332Palette
 */
 static void GL_FreePalette( gl_texture_t *tex )
 {
-	if( tex->dstPalette && tex->dstPalette != gl_palette_332 )
+	if( tex->dstPalette && !GL_SHARED_PALETTE( tex->dstPalette ) )
 	{
 		if( vchkptr( tex->dstPalette ))
 			vfree( tex->dstPalette );
@@ -937,6 +939,32 @@ static void GL_Use332Palette( gl_texture_t *tex )
 	GL_FreePalette( tex );
 	tex->dstPalette = gl_palette_332;
 	tex->clutFormat = GU_PSM_5650;
+}
+
+static void GL_UseLightmapPalette( gl_texture_t *tex )
+{
+	GL_FreePalette( tex );
+	tex->dstPalette = gl_palette_lm;
+	tex->clutFormat = GU_PSM_5650;
+}
+
+/*
+the CLUT of every lightmap (PF_RGB_332 images): 256 RGB colours, set when a map
+loads (R_LmPalette), before its lightmaps are drawn
+*/
+void GL_SetLightmapPalette( const byte *rgb )
+{
+	byte rgba[256 * 4];
+
+	for( int i = 0; i < 256; i++ )
+	{
+		rgba[i * 4 + 0] = rgb[i * 3 + 0];
+		rgba[i * 4 + 1] = rgb[i * 3 + 1];
+		rgba[i * 4 + 2] = rgb[i * 3 + 2];
+		rgba[i * 4 + 3] = 0xff;
+	}
+	GL_PixelConverter( gl_palette_lm, rgba, 256, PC_SWF( PF_RGBA_32 ), PC_HWF( GU_PSM_5650 ));
+	sceKernelDcacheWritebackRange( gl_palette_lm, PALETTE_SIZE );
 }
 
 /*
@@ -1569,7 +1597,7 @@ static qboolean GL_UploadTexture( gl_texture_t *tex, rgbdata_t *pic )
 
 			GL_UploadPalette( tex, rgba, 256 );
 		}
-		else GL_Use332Palette( tex );
+		else GL_UseLightmapPalette( tex ); // PF_RGB_332 is only for lightmaps
 
 		// Volatile memory for temporary buffer
 		if( swizzle )
@@ -1767,7 +1795,7 @@ static void GL_MapColdTextures( uint16_t *map )
 
 		if( FBitSet( tex->flags, TF_IMG_INVRAM ))
 			map[((uint)tex->dstTexture / VRAM_BLOCK ) % VRAM_BLOCKS] = i;
-		if( tex->dstPalette && tex->dstPalette != gl_palette_332 && vchkptr( tex->dstPalette ))
+		if( tex->dstPalette && !GL_SHARED_PALETTE( tex->dstPalette ) && vchkptr( tex->dstPalette ))
 			map[((uint)tex->dstPalette / VRAM_BLOCK ) % VRAM_BLOCKS] = i | VRAM_PALETTE;
 	}
 }
@@ -1823,7 +1851,7 @@ void GU_MemStats( gu_memstats_t *out )
 				map[((uint)tex->dstTexture / VRAM_BLOCK ) % VRAM_BLOCKS] = i;
 		}
 
-		if( tex->dstPalette && tex->dstPalette != gl_palette_332 )
+		if( tex->dstPalette && !GL_SHARED_PALETTE( tex->dstPalette ) )
 		{
 			if( !vchkptr( tex->dstPalette ))
 			{
@@ -1837,7 +1865,7 @@ void GU_MemStats( gu_memstats_t *out )
 	}
 
 	if( gl_palette_332 && !vchkptr( gl_palette_332 ))
-		out->ram[GUMEM_PALETTES] += PALETTE_SIZE;
+		out->ram[GUMEM_PALETTES] += PALETTE_SIZE * 2;
 
 	void *ptr;
 	size_t bytes;
@@ -2039,7 +2067,7 @@ void GL_PlaceTextures( void )
 			}
 		}
 
-		if( palette && palette != gl_palette_332 && !vchkptr( palette ) && vlargestblock() >= PALETTE_SIZE )
+		if( palette && !GL_SHARED_PALETTE( palette ) && !vchkptr( palette ) && vlargestblock() >= PALETTE_SIZE )
 		{
 			byte *vram = valloc( PALETTE_SIZE );
 
@@ -2152,7 +2180,7 @@ qboolean GU_UpdateTextureRect( int texnum, int xoff, int yoff, int width, int he
 		tex->size	= GL_CalcTextureSize( tex->format, tex->width, tex->height, &tex->bpp );
 		tex->numMips	= 1;
 		if( tex->format == GU_PSM_T8 )
-			GL_Use332Palette( tex ); // default
+			GL_UseLightmapPalette( tex ); // lightmaps (GU_UpdateTextureRect)
 
 		tex->dstTexture = GL_AllocTextureData( tex, tex->size );
 		if( !tex->dstTexture )
@@ -2801,10 +2829,10 @@ GL_Create332Palette
 */
 static void GL_Create332Palette( void )
 {
-	gl_palette_332 = ( byte* )valloc( PALETTE_SIZE );
+	gl_palette_332 = ( byte* )valloc( PALETTE_SIZE * 2 );
 	if( !gl_palette_332 )
 	{
-		gl_palette_332 = ( byte* )memalign( 16, PALETTE_SIZE );
+		gl_palette_332 = ( byte* )memalign( 16, PALETTE_SIZE * 2 );
 		if ( !gl_palette_332 )
 			gEngfuncs.Host_Error( "GL_Create332Palette: out of memory!\n" );
 	}
@@ -2822,6 +2850,11 @@ static void GL_Create332Palette( void )
 	}
 	GL_PixelConverter( gl_palette_332, rgba, 256, PC_SWF( PF_RGBA_32 ), PC_HWF( GU_PSM_5650 ));
 	sceKernelDcacheWritebackRange( gl_palette_332, PALETTE_SIZE );
+
+	// lightmaps: the same until a map sets its own
+	gl_palette_lm = gl_palette_332 + PALETTE_SIZE;
+	GL_PixelConverter( gl_palette_lm, rgba, 256, PC_SWF( PF_RGBA_32 ), PC_HWF( GU_PSM_5650 ));
+	sceKernelDcacheWritebackRange( gl_palette_lm, PALETTE_SIZE );
 }
 
 
@@ -2842,7 +2875,7 @@ void R_TextureList_f( void )
 	{
 		if( !image->dstTexture ) continue;
 
-		if( image->dstPalette && image->dstPalette != gl_palette_332 )
+		if( image->dstPalette && !GL_SHARED_PALETTE( image->dstPalette ) )
 		{
 			if( vchkptr( image->dstPalette ))
 				vram_bytes += PALETTE_SIZE;
@@ -3245,7 +3278,7 @@ void GU_MemInfo_f( void )
 			}
 		}
 
-		if( tex->dstPalette && tex->dstPalette != gl_palette_332 )
+		if( tex->dstPalette && !GL_SHARED_PALETTE( tex->dstPalette ) )
 		{
 			if( vchkptr( tex->dstPalette ))
 				vram[k] += PALETTE_SIZE;
@@ -3296,7 +3329,7 @@ void GU_MemInfo_f( void )
 			groups[numgroups].bytes = groups[numgroups].count = 0;
 			numgroups++;
 		}
-		groups[g].bytes += tex->size + ( tex->dstPalette && tex->dstPalette != gl_palette_332 && !vchkptr( tex->dstPalette ) ? PALETTE_SIZE : 0 );
+		groups[g].bytes += tex->size + ( tex->dstPalette && !GL_SHARED_PALETTE( tex->dstPalette ) && !vchkptr( tex->dstPalette ) ? PALETTE_SIZE : 0 );
 		groups[g].count++;
 	}
 
@@ -3340,7 +3373,7 @@ size_t GL_PSPEvictTexture( int texnum )
 	R_WaitFrame(); // the GE may still be reading it
 	GL_MeFinish( tex );
 
-	size = tex->size + ( tex->dstPalette && tex->dstPalette != gl_palette_332 ? PALETTE_SIZE : 0 );
+	size = tex->size + ( tex->dstPalette && !GL_SHARED_PALETTE( tex->dstPalette ) ? PALETTE_SIZE : 0 );
 	if( FBitSet( tex->flags, TF_IMG_INVRAM ))
 		vfree( tex->dstTexture );
 	else free( tex->dstTexture );
