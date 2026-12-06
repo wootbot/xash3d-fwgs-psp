@@ -589,6 +589,9 @@ void V_PostRender( void )
 		Con_DrawDebug(); // must be last
 		Touch_Draw();
 		OSK_Draw();
+#if XASH_PSP
+		PSP_SelMenuDraw();
+#endif
 		Platform_DrawCursor();
 
 		S_ExtraUpdate();

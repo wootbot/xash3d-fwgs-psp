@@ -303,7 +303,7 @@ static const keyname_t psp_binds[] =
 {
 { "UPARROW",        K_UPARROW,             "+use"            },
 { "DOWNARROW",      K_DOWNARROW,           "+reload"         },
-{ "LEFTARROW",      K_LEFTARROW,           "invprev"         },
+{ "LEFTARROW",      K_LEFTARROW,           "lastinv"         },
 { "RIGHTARROW",     K_RIGHTARROW,          "invnext"         },
 { "A_BUTTON",       K_A_BUTTON,            "+back"           }, // Cross
 { "B_BUTTON",       K_B_BUTTON,            "+duck"           }, // Circle
@@ -767,6 +767,12 @@ void GAME_EXPORT Key_Event( int key, int down )
 
 	if( OSK_KeyEvent( key, down ) )
 		return;
+
+#if XASH_PSP
+	// SELECT's action overlay
+	if( PSP_SelMenuKey( key, down ))
+		return;
+#endif
 
 	// key was pressed before engine was run
 	if( !keys[key].down && !down )

@@ -1,0 +1,18 @@
+// SELECT's action overlay (engine/platform/psp/selmenu_psp.c), in the game directory
+// (e.g. valve/psp_select.txt). A line each:  <button> : <text> : <command>
+// Buttons: Up Down Left Right Triangle Circle Cross Square L R
+// A command starting with + gets its - when the button is let go, like a bind.
+// The file is read each time the overlay opens.
+
+L : Console : toggleconsole
+R : Suicide : kill
+
+Up : Spray logo : impulse 201
+Down : Flashlight : impulse 100
+Left : Drop weapon : drop
+Right : Drop ammo : dropammo
+
+Triangle : Command Menu : +commandmenu
+Circle : Chat : messagemode
+Square : Scores : +showscores
+Cross : Thirdperson : .thirdperson

@@ -197,6 +197,8 @@ int64_t PSP_StickFreeBytes( void );
 // the memory graph (psp_memgraph), memgraph_psp.c
 void PSP_MemGraphInit( void );
 void PSP_DrawMemGraph( void );
+qboolean PSP_SelMenuKey( int key, int down );
+void PSP_SelMenuDraw( void );
 qboolean PSP_IsGameModule( int uid );
 struct model_s *Mod_PSPKnown( int i );
 void Mem_PSPForEachPool( void (*func)( const char *name, size_t realsize, int flags, void *ctx ), void *ctx ); // flags: MEM_VOLATILE, MEM_MAP
