@@ -417,7 +417,7 @@ static void PSP_DbgConUpdate_f( void )
 	buf[have] = 0;
 	size = Q_atoi( buf );
 
-	if( size < 1024 )
+	if( size <= 0 )
 	{
 		Con_Printf( S_ERROR "psp_update: bad size \"%s\"\n", buf );
 		closesocket( sock );
