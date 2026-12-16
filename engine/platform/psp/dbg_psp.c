@@ -295,7 +295,7 @@ static void PSP_DbgConRestart( void )
 	PSP_DbgConSendNow( msg );
 }
 
-static void PSP_DbgConRestart_f( void )
+void PSP_RestartGame( void )
 {
 	Con_Printf( "restarting\n" );
 	PSP_DbgConFlush();
@@ -468,7 +468,7 @@ static void PSP_DbgConUpdate_f( void )
 	}
 
 	Con_Printf( "psp_update: got %d bytes\n", total );
-	PSP_DbgConRestart_f();
+	PSP_RestartGame();
 }
 
 static void PSP_Rm_f( void )
@@ -483,6 +483,6 @@ void PSP_DbgConInit( void )
 	dbg.enabled = Sys_CheckParm( "-dbgcon" );
 	Cvar_RegisterVariable( &dbgcon_time );
 	Cmd_AddCommand( "psp_rm", PSP_Rm_f, "delete a file in the game directory (debugging)" );
-	Cmd_AddCommand( "psp_restart", PSP_DbgConRestart_f, "restart the game (debugging)" );
+	Cmd_AddCommand( "psp_restart", PSP_RestartGame, "restart the game (debugging)" );
 	Cmd_AddCommand( "psp_update", PSP_DbgConUpdate_f, "receive a new EBOOT.PBP (or the given file) from scripts/psp/dbgcon.py and restart with it (debugging)" );
 }

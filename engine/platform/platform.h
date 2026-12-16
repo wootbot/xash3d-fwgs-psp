@@ -260,6 +260,9 @@ void PSP_DbgConFrame( void );
 void PSP_DbgConPrint( const char *msg );
 qboolean PSP_DbgConSendNow( const char *msg );
 void PSP_DbgConPollStalled( void );
+void PSP_RestartGame( void );
+void PSP_ClientLibInit( void );
+void PSP_ClientLibLoaded( void );
 #endif
 
 #if XASH_DOS

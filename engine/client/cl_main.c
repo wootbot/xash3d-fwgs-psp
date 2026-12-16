@@ -4100,6 +4100,9 @@ void CL_Init( void )
 	// unreliable buffer. unsed for unreliable commands and voice stream
 	MSG_Init( &cls.datagram, "cls.datagram", cls.datagram_buf, sizeof( cls.datagram_buf ));
 
+#if XASH_PSP
+	PSP_ClientLibInit(); // psp_client.txt: Half-Life's client or a mod's
+#endif
 	COM_GetCommonLibraryPath( LIBRARY_CLIENT, libpath, sizeof( libpath ));
 
 	S_Init();	// init sound
@@ -4111,6 +4114,9 @@ void CL_Init( void )
 	// client must be always initialized last so it can fetch all cvars
 	if( !CL_LoadProgs( libpath ))
 		Host_Error( "can't initialize %s: %s\n", libpath, COM_GetLibraryError( ));
+#if XASH_PSP
+	PSP_ClientLibLoaded();
+#endif
 
 	cls.build_num = 0;
 	cls.initialized = true;
