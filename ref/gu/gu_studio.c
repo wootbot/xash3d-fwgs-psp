@@ -144,6 +144,9 @@ CVAR_DEFINE_AUTO( r_studio_builtin_renderer, "1", 0, "use built-in studio model 
 #else
 CVAR_DEFINE_AUTO( r_studio_builtin_renderer, "0", 0, "use built-in studio model renderer instead of the one provided by client library (debugging)" );
 #endif
+// clients that draw more in their own renderer than the built-in one knows about turn this on
+// while they need it (SevenKewp's dual wielded weapons): the client's bone math is slower
+static CVAR_DEFINE_AUTO( r_studio_client_viewmodel, "0", 0, "draw the view model with the client library's studio renderer (set by the client)" );
 static cvar_t			*cl_righthand = NULL;
 
 static r_studio_interface_t	*pStudioDraw;
@@ -181,6 +184,7 @@ void R_StudioInit( void )
 	Matrix3x4_LoadIdentity( g_studio.rotationmatrix );
 #if XASH_PSP
 	gEngfuncs.Cvar_RegisterVariable( &r_studio_precull );
+	gEngfuncs.Cvar_RegisterVariable( &r_studio_client_viewmodel );
 	gEngfuncs.Cvar_RegisterVariable( &r_studio_ge_hwlight );
 	gEngfuncs.Cvar_RegisterVariable( &r_studio_ge_elights );
 	gEngfuncs.Cvar_RegisterVariable( &r_studio_atlas );
@@ -9739,6 +9743,11 @@ R_StudioRestoreRenderer
 */
 static void R_StudioRestoreRenderer( void )
 {
+#if XASH_PSP
+	// client renderers call this after their StudioDrawPoints: end a GE plan as the built-in
+	// R_StudioRenderFinal does (hardware light and the eye relative view matrix stay on otherwise)
+	R_StudioGEPlanClose();
+#endif
 	if( g_studio.rendermode != kRenderNormal )
 		sceGuDisable( GU_BLEND );
 
@@ -10983,7 +10992,7 @@ static void R_StudioDrawModelInternal( cl_entity_t *e, int flags )
 			R_StudioDrawPlayer( flags, &e->curstate );
 		else R_StudioDrawModel( flags );
 	}
-	else if( unlikely( r_studio_builtin_renderer.value ))
+	else if( unlikely( r_studio_builtin_renderer.value ) && !( e == tr.viewent && r_studio_client_viewmodel.value ))
 	{
 		if( e->player )
 			R_StudioDrawPlayer( flags, R_StudioGetPlayerState( e->index - 1 ));
