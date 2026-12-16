@@ -102,6 +102,27 @@ qboolean OSK_KeyEvent( int key, int down )
 		return false;
 	}
 
+#if XASH_PSP
+	// START presses the "en" button and closes the keyboard
+	if( key == K_START_BUTTON )
+	{
+		if( !down )
+			return true;
+
+		osk.sending = true;
+		Key_Event( K_ENTER, true );
+		osk.sending = true;
+		Key_Event( K_ENTER, false );
+		osk.sending = false;
+
+		// still up (the console): close it, the next START leaves the console
+		if( osk.enable )
+			Key_EnableTextInput( false, false );
+
+		return true;
+	}
+#endif
+
 	if( osk.curbutton.val == 0 )
 	{
 		if( key == K_ENTER || key == K_A_BUTTON )
@@ -122,6 +143,12 @@ qboolean OSK_KeyEvent( int key, int down )
 		case OSK_ENTER:
 			osk.sending = true;
 			Key_Event( K_ENTER, down );
+			osk.sending = false;
+
+			// Enter closed the keyboard (a chat message was sent): its release
+			// won't come here, so let it go now or the next Enter is a repeat
+			if( down && !osk.enable )
+				Key_Event( K_ENTER, false );
 			// osk_enable = false; // TODO: handle multiline
 			break;
 		case OSK_SHIFT:
