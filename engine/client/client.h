@@ -1304,6 +1304,7 @@ void CL_GetSecuredClientAPI( CL_EXPORT_FUNCS F );
 //
 void SteamBroker_Init( void );
 void SteamBroker_Shutdown( void );
+void SteamBroker_CloseConnection( void );
 void SteamBroker_Frame( void );
 qboolean SteamBroker_InitiateGameConnection( netadr_t serveradr, int challenge );
 qboolean SteamBroker_IsConnecting( void );

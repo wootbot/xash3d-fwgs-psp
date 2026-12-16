@@ -27,6 +27,7 @@ GNU General Public License for more details.
 
 #define CL_CONNECTION_TIMEOUT 15.0f
 #define CL_CONNECTION_RETRIES 5
+#define CL_BROKER_TIMEOUT 10.0 // seconds to wait for a ticket from the Steam broker
 #define CL_TEST_RETRIES       5
 
 CVAR_DEFINE_AUTO( showpause, "1", 0, "show pause logo when paused" );
@@ -1486,8 +1487,19 @@ static void CL_CheckForResend( void )
 		else
 			CL_SendBandwidthTest( adr, false );
 	}
-	else if( !cls.broker_wait )
+	else
 	{
+		// the broker never answered the ticket request: ask again with a new challenge
+		if( cls.broker_wait && Platform_DoubleTime() - cls.timestart > CL_BROKER_TIMEOUT )
+		{
+			Con_Printf( S_WARN "%s: no ticket from the Steam broker, retrying\n", __func__ );
+			SteamBroker_TerminateGameConnection();
+			cls.broker_wait = false;
+		}
+
+		if( cls.broker_wait )
+			return;
+
 		// give the broker connection a moment, otherwise we would connect without a ticket
 		if( cls.net_protocol == PROTO_GOLDSRC && cls.connect_retry <= 2 && SteamBroker_IsConnecting( ))
 		{
@@ -1568,6 +1580,7 @@ static void CL_Connect_f( void )
 	cls.connect_time = MAX_HEARTBEAT; // CL_CheckForResend() will fire immediately
 	cls.max_fragment_size = FRAGMENT_MAX_SIZE; // guess a we can establish connection with maximum fragment size
 	cls.connect_retry = 0;
+	cls.broker_wait = false; // left over from an attempt that got no ticket
 	memset( &cls.bandwidth_test, 0, sizeof( cls.bandwidth_test ));
 	cls.spectator = false;
 	cls.signon = 0;

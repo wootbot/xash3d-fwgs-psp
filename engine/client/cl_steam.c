@@ -580,6 +580,24 @@ void SteamBroker_Shutdown( void )
 	SteamBroker_SetState( SBRK_STATE_GAMESHUTDOWN );
 }
 
+/*
+==================
+SteamBroker_CloseConnection
+
+the game is about to end without a normal shutdown (a restart on the PSP):
+close the socket while the network is still up, so the broker sees the session
+end. It serves one session at a time and would wait on a dead one forever
+==================
+*/
+void SteamBroker_CloseConnection( void )
+{
+	if( !NET_IsSocketValid( broker.socket ))
+		return;
+
+	SteamBroker_CloseSocket();
+	SteamBroker_SetState( SBRK_STATE_GAMESHUTDOWN );
+}
+
 qboolean SteamBroker_IsConnecting( void )
 {
 	if( Q_stricmp( cl_ticket_generator.string, "steam" ) != 0 )
