@@ -3388,6 +3388,11 @@ size_t GL_PSPEvictTexture( int texnum )
 	return size;
 }
 
+qboolean GL_PSPTextureEvicted( int texnum )
+{
+	return texnum > 0 && texnum < gl_numTextures && gl_evicted[texnum];
+}
+
 qboolean GL_PSPRestoreTexture( int texnum, uint forceflags )
 {
 	gl_texture_t *tex;

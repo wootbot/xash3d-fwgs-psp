@@ -38,6 +38,10 @@ drawn in through mode (screen coordinates, no transform)
 */
 void R_DrawStretchPic( float x, float y, float w, float h, float s1, float t1, float s2, float t2, int texnum )
 {
+	// a menu picture given back while a game runs (cl_gameui.c): nothing, not the default texture
+	if( GL_PSPTextureEvicted( texnum ))
+		return;
+
 	GL_Bind( XASH_TEXTURE0, texnum );
 
 	gl_texture_t *glt = R_GetTexture( texnum );

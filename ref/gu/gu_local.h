@@ -465,6 +465,7 @@ extern uint gl_texframe[MAX_TEXTURES];	// guRender.vert_frame it was last used i
 extern uint gl_texgen;	// changes when a texture's data or palette moves (GL_PlaceTextures)
 void GL_PlaceTextures( void );
 qboolean GU_UpdateTextureRect( int texnum, int xoff, int yoff, int width, int height, const void *buffer );
+qboolean GL_PSPTextureEvicted( int texnum ); // a menu picture given back while a game runs
 void GL_SetLightmapPalette( const byte *rgb );
 int GL_CreateTexture( const char *name, int width, int height, const void *buffer, texFlags_t flags );
 int GL_CreateTextureArray( const char *name, int width, int height, int depth, const void *buffer, texFlags_t flags );

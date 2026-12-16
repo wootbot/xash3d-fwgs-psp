@@ -411,6 +411,8 @@ static void UI_ConvertGameInfo( gameinfo2_t *out, const gameinfo_t *in )
 	SetBits( out->flags, GFL_RENDER_PICBUTTON_TEXT );
 	// the 25th anniversary background is 105 tiles (~6 MB as textures), the old one 12
 	ClearBits( out->flags, GFL_HD_BACKGROUND );
+	// the moving logo: four 512x512 TGAs to read
+	ClearBits( out->flags, GFL_ANIMATED_TITLE );
 #endif
 }
 
@@ -502,10 +504,12 @@ their memory while a game runs without the menu, and are read again when it's up
 =========
 */
 #define UI_PSP_IMAGES	256
+#define UI_PSP_SMALL	( 128 * 128 )	// in a game, only pictures up to this are read again
 
 static struct
 {
 	int	tex;
+	int	pixels;
 	char	name[64];
 } ui_images[UI_PSP_IMAGES];
 static int	ui_numimages;
@@ -535,6 +539,7 @@ static void UI_PSPAddImage( int tex )
 	}
 
 	ui_images[i].tex = tex;
+	ui_images[i].pixels = REF_GET_PARM( PARM_TEX_SRC_WIDTH, tex ) * REF_GET_PARM( PARM_TEX_SRC_HEIGHT, tex );
 	Q_strncpy( ui_images[i].name, ref.dllFuncs.GL_TextureName( tex ), sizeof( ui_images[i].name ));
 }
 
@@ -612,6 +617,12 @@ void UI_PSPImages( void )
 		static int lastleft = -1;
 		const poolhandle_t saved = host.imagepool;
 		int left = 0;
+		qboolean skipped = false;
+
+		// the menu over a game: the big pictures (background, titles, logos) take
+		// seconds to read from the stick, it does without them (ref/gu draws nothing
+		// for a picture given back): the small ones (check boxes, arrows) only
+		const qboolean small_only = cls.state == ca_active;
 
 		// decoded in P5 RAM: the heap may be in pieces after a big map (GL_PSPRestoreTexture)
 		if( !pool )
@@ -624,14 +635,19 @@ void UI_PSPImages( void )
 			// freed by the menu meanwhile (the slot may be another texture's now)
 			if( Q_strcmp( ref.dllFuncs.GL_TextureName( ui_images[i].tex ), ui_images[i].name ))
 				continue;
+			if( small_only && ui_images[i].pixels > UI_PSP_SMALL )
+			{
+				skipped = true;
+				continue;
+			}
 			if( pfnRestoreTexture( ui_images[i].tex, IL_LOAD_DECAL ))
 				count++;
 			else left++;
 		}
 		host.imagepool = saved;
 
-		// no room for some now: again in a while
-		if( left )
+		// no room for some now: again in a while; the big ones once out of the game
+		if( left || skipped )
 		{
 			ui_evicted = true;
 			ui_retry = host.realtime + 0.5;

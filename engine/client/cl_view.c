@@ -402,7 +402,15 @@ void V_RenderView( void )
 	int		viewnum = 0;
 
 	if( !cl.video_prepped || ( !ui_renderworld.value && UI_IsVisible() && !cl.background ))
+	{
+#if XASH_PSP
+		// the menu over a game draws no background there (UI_PSPImages):
+		// black under it, or the screens it switches between pile up
+		if( cl.video_prepped && cls.state == ca_active )
+			ref.dllFuncs.R_ClearScreen();
+#endif
 		return; // still loading
+	}
 
 	V_CalcViewRect ();	// compute viewport rectangle
 	V_SetRefParams( &rp );
