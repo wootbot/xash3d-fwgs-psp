@@ -1229,6 +1229,9 @@ void Con_FastClose( void );
 void Con_Bottom( void );
 void Con_PageDown( int lines );
 void Con_PageUp( int lines );
+#if XASH_PSP
+void Con_SetFullscreen( qboolean full );
+#endif
 
 //
 // mod_dbghulls.c

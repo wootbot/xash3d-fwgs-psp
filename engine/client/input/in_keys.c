@@ -1006,6 +1006,12 @@ Key_EnableTextInput
 */
 void Key_EnableTextInput( qboolean enable, qboolean force )
 {
+#if XASH_PSP
+	// the keyboard is back: the console goes back to its usual height
+	if( enable )
+		Con_SetFullscreen( false );
+#endif
+
 	if( osk_enable.value )
 	{
 		OSK_EnableTextInput( enable, force );

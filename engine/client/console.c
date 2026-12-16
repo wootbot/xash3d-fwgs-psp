@@ -141,6 +141,9 @@ typedef struct
 	// console animation
 	float		showlines;	// how many lines we should display
 	float		vislines;		// in scanlines
+#if XASH_PSP
+	qboolean	fullscreen;	// scrolled back with the keyboard closed: the whole screen
+#endif
 
 	// console images
 	int		background;	// console background
@@ -632,6 +635,20 @@ void Con_Bottom( void )
 {
 	con.backscroll = 0;
 }
+
+#if XASH_PSP
+/*
+================
+Con_SetFullscreen
+
+the console over the whole screen while it's read back, half of it while typing
+================
+*/
+void Con_SetFullscreen( qboolean full )
+{
+	con.fullscreen = full;
+}
+#endif
 
 /*
 ================
@@ -1905,6 +1922,16 @@ void Key_Console( int key )
 		return;
 	}
 
+#if XASH_PSP
+	// the keyboard is closed (the on-screen one takes A while it's up):
+	// Cross brings it back, with the console at its usual height
+	if( key == K_A_BUTTON )
+	{
+		Key_EnableTextInput( true, false );
+		return;
+	}
+#endif
+
 	// enter or A finish the line
 	if( key == K_ENTER || key == K_KP_ENTER || key == K_A_BUTTON )
 	{
@@ -2548,6 +2575,11 @@ static int Con_DestHeight( void )
 
 	if( cls.state < ca_active || cl.first_frame )
 		return refState.height;	// full screen
+
+#if XASH_PSP
+	if( con.fullscreen )
+		return refState.height;
+#endif
 
 	return refState.height >> 1;	// half screen
 }

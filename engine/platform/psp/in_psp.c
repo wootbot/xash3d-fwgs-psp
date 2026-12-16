@@ -205,6 +205,10 @@ void Platform_RunEvents( void )
 
 		if( lines <= -1.0f )
 		{
+			// reading back: close the keyboard, the console takes the whole
+			// screen until Cross brings the keyboard back
+			Con_SetFullscreen( true );
+			Key_EnableTextInput( false, false );
 			Con_PageUp( (int)-lines );
 			lines += (int)-lines;
 		}
@@ -217,6 +221,8 @@ void Platform_RunEvents( void )
 			lines = 0.0f;
 		x = y = 0;
 	}
+	else
+		Con_SetFullscreen( false ); // the console is closed
 
 	// L or R held: a quarter of the speed, for aiming
 	if( FBitSet( buf.Buttons, PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER ))
