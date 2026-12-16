@@ -3548,7 +3548,10 @@ qboolean CL_PrecacheResources( void )
 		FS_Rescan_f();
 
 #if XASH_PSP
-	Mod_FreeUnlisted( CL_ModelIsListed );
+	// only before the map's precache: this runs again in the game when a download
+	// finishes (another player's model), and the map's models are precached already
+	if( !cl.video_prepped )
+		Mod_FreeUnlisted( CL_ModelIsListed );
 #endif
 
 	// NOTE: world need to be loaded as first model

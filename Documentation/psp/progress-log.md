@@ -1547,3 +1547,20 @@ on the server with bots), `cmd follownext 0`, `cmd specmode 4` (first person). S
   +32 B from different sources); game PRXs +56 B (longer `__FILE__` paths).
 - On the PSP (engine only, Docker-built client PRX): connects to HLDS (GoldSrc protocol), blastcorpse1
   firefight 45 s at the 60 fps cap (297-300 frames per 5 s, one 279), no errors; looks normal.
+
+## 2026-12-15: Steam ticket on a public server, invisible entities with players present
+
+- First join of a public GoldSrc co-op server with `cl_ticket_generator steam` (broker on the PC,
+  set once in the console and kept in `config.cfg`). Connect with `gs`: without it the PSP uses
+  protocol 49 and never asks the broker.
+- The broker (single session at a time) got stuck on dead sessions: the PSP restarted without
+  closing its socket. Now `psp_restart`/`psp_update` close it first. The client also waited forever
+  once a ticket request went unanswered (`cls.broker_wait` never reset): now reset in `connect`,
+  10 s timeout then a new request.
+- On a server with players no studio models or sprites were drawn (empty server fine; a corpse was,
+  with the player's own model). A late download (another player's custom model) ran
+  `CL_PrecacheResources` again, whose PSP `Mod_FreeUnlisted` freed every model; the map's models were
+  marked precached and never registered again (`modellist`: map, submodels, player models only).
+  Now only before the map's precache. Tested: entities visible on the busy server.
+- Open: downloads fail with "Permission denied" writing `VALVE_downloads/models/player/<name>/...`
+  (and `tempdecal.wad`), so custom player models never arrive.
