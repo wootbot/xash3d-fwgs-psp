@@ -23,7 +23,7 @@ opens (it can be edited while the game runs), a line each:
 	<button> : <text> : <command>
 	Down : Flashlight : impulse 100
 	Triangle : Command Menu : +commandmenu
-Buttons: Up Down Left Right Triangle Circle Cross Square L R. A command starting
+Buttons: Up Down Left Right Triangle Circle Cross Square L R Start. A command starting
 with + gets its - when the button is let go, like a bind. Without the file (or
 without a line in it) SELECT does what it's bound to.
 */
@@ -39,7 +39,7 @@ enum
 {
 	SB_UP, SB_DOWN, SB_LEFT, SB_RIGHT,
 	SB_TRIANGLE, SB_CIRCLE, SB_CROSS, SB_SQUARE,
-	SB_L, SB_R,
+	SB_L, SB_R, SB_START,
 	SB_COUNT
 };
 
@@ -60,6 +60,7 @@ static const struct
 { "Square",   "[]", K_X_BUTTON },
 { "L",        "L",  K_L1_BUTTON },
 { "R",        "R",  K_R1_BUTTON },
+{ "Start",    "ST", K_START_BUTTON },
 };
 
 static struct
@@ -324,4 +325,5 @@ void PSP_SelMenuDraw( void )
 	SelMenu_DrawCross( SB_TRIANGLE, SB_CROSS, SB_SQUARE, SB_CIRCLE, w - reach - SelMenu_TextWidth( SB_CIRCLE ), cy );
 
 	SelMenu_DrawText( w / 2, h * 20 / 100, "SELECT: close", 0, true );
+	SelMenu_DrawButton( SB_START, w / 2, h * 20 / 100 + SEL_BOX + 4, 0, 1 );
 }
