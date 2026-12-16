@@ -399,8 +399,15 @@ void R_DrawSpriteModel( cl_entity_t *e )
 	if( e->curstate.rendermode == kRenderGlow || e->curstate.rendermode == kRenderTransAdd )
 		R_AllowFog( false );
 
+	// GoldSrc blends an index-alpha sprite drawn as normal (SevenKewp's water
+	// splashes: TE_EXPLOSION with TE_EXPLFLAG_NOADDITIVE); alpha tested, it's
+	// a solid silhouette in its one colour
+	int rendermode = e->curstate.rendermode;
+	if( rendermode == kRenderNormal && psprite->texFormat == SPR_INDEXALPHA )
+		rendermode = kRenderTransAlpha;
+
 	// select properly rendermode
-	switch( e->curstate.rendermode )
+	switch( rendermode )
 	{
 	case kRenderTransAlpha:
 		sceGuDepthMask( GU_TRUE );
@@ -574,7 +581,7 @@ void R_DrawSpriteModel( cl_entity_t *e )
 	if( e->curstate.rendermode == kRenderGlow || e->curstate.rendermode == kRenderTransAdd )
 		R_AllowFog( true );
 
-	if( e->curstate.rendermode != kRenderNormal )
+	if( rendermode != kRenderNormal )
 	{
 		sceGuDisable( GU_BLEND );
 		sceGuTexFunc( GU_TFX_REPLACE, GU_TCC_RGBA );
