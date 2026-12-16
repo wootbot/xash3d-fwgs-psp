@@ -478,11 +478,51 @@ static void PSP_Rm_f( void )
 	Con_Printf( "psp_rm %s: %s\n", Cmd_Argv( 1 ), FS_Delete( Cmd_Argv( 1 )) ? "ok" : "failed" );
 }
 
+// a game file as base64 lines, for screenshots and logs over Wi-Fi (tools/dbg/fetch.sh):
+// psp_catfile <file> [first chunk] [chunks], 384 bytes a chunk
+static void PSP_CatFile_f( void )
+{
+	static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	fs_offset_t len;
+	byte *data;
+	char line[600];
+
+	if( Cmd_Argc() < 2 || !( data = FS_LoadFile( Cmd_Argv( 1 ), &len, false )))
+	{
+		Con_Printf( "CATFILE error\n" );
+		return;
+	}
+
+	const int startn = Cmd_Argc() > 2 ? Q_atoi( Cmd_Argv( 2 )) : 0;
+	const int endn = Cmd_Argc() > 3 ? startn + Q_atoi( Cmd_Argv( 3 )) : 0x7fffffff;
+	for( int off = startn * 384, n = startn; off < len && n < endn; off += 384, n++ )
+	{
+		int chunk = Q_min( 384, len - off ), o = 0;
+
+		o = Q_snprintf( line, sizeof( line ), "CATFILE %d ", n );
+		for( int i = 0; i < chunk; i += 3 )
+		{
+			uint v = data[off + i] << 16;
+			if( i + 1 < chunk ) v |= data[off + i + 1] << 8;
+			if( i + 2 < chunk ) v |= data[off + i + 2];
+			line[o++] = b64[( v >> 18 ) & 63];
+			line[o++] = b64[( v >> 12 ) & 63];
+			line[o++] = i + 1 < chunk ? b64[( v >> 6 ) & 63] : '=';
+			line[o++] = i + 2 < chunk ? b64[v & 63] : '=';
+		}
+		line[o] = 0;
+		Con_Printf( "%s\n", line );
+	}
+	Con_Printf( "CATFILE end %d\n", (int)len );
+	Mem_Free( data );
+}
+
 void PSP_DbgConInit( void )
 {
 	dbg.enabled = Sys_CheckParm( "-dbgcon" );
 	Cvar_RegisterVariable( &dbgcon_time );
 	Cmd_AddCommand( "psp_rm", PSP_Rm_f, "delete a file in the game directory (debugging)" );
+	Cmd_AddCommand( "psp_catfile", PSP_CatFile_f, "print a game file as base64 lines (debugging)" );
 	Cmd_AddCommand( "psp_restart", PSP_RestartGame, "restart the game (debugging)" );
 	Cmd_AddCommand( "psp_update", PSP_DbgConUpdate_f, "receive a new EBOOT.PBP (or the given file) from scripts/psp/dbgcon.py and restart with it (debugging)" );
 }
