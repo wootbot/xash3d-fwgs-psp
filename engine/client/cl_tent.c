@@ -563,6 +563,8 @@ typedef struct
 	float		frame;
 	int		rendermode, renderamt;
 	float		damp;
+	vec3_t		from;	// the origin and die time it started from: the client DLL may change them
+	float		fromdie;	// meanwhile (HUD_CreateEntities moves laser dots and beam flares)
 } metent_t;
 
 // read by the ME, only written by the main CPU
@@ -714,7 +716,8 @@ static uint CL_MeTent( const TEMPENTITY *t, metent_t *r )
 		return METENT_DLL;
 
 	r->flags = t->flags;
-	r->die = t->die;
+	r->die = r->fromdie = t->die;
+	VectorCopy( e->origin, r->from );
 	r->frame = e->curstate.frame;
 	r->rendermode = e->curstate.rendermode;
 	r->renderamt = e->curstate.renderamt;
@@ -944,7 +947,9 @@ static qboolean CL_TempEntsFromMe( TEMPENTITY **first )
 		TEMPENTITY *t = r->tent;
 		cl_entity_t *e = &t->entity;
 
-		if( FBitSet( r->status, METENT_DLL ))
+		// the client DLL moved it or changed its life since the ME read it: it runs this frame
+		// the way it would without the ME, the results are out of date
+		if( FBitSet( r->status, METENT_DLL ) || t->die != r->fromdie || !VectorCompare( e->origin, r->from ))
 		{
 			*dlllast = t;
 			dlllast = &t->next;
