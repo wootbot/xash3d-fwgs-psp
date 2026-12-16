@@ -15,7 +15,7 @@ GNU General Public License for more details.
 
 /*
 The buttons are gamepad keys, the analog stick turns the view (at a quarter speed
-while R is held). With HOME held,
+while L or R is held) or scrolls the console. With HOME held,
 buttons send K_AUX16 + index instead, for extra binds.
 The key names match the old PSP port, so its configs keep working.
 */
@@ -193,8 +193,33 @@ void Platform_RunEvents( void )
 	x = psp_joymap[buf.Lx];
 	y = psp_joymap[buf.Ly];
 
-	// R held: a quarter of the speed, for aiming
-	if( FBitSet( buf.Buttons, PSP_CTRL_RTRIGGER ))
+	// the console is up: the stick scrolls it, up to 60 lines a second
+	if( cls.key_dest == key_console )
+	{
+		static double last_time;
+		static float lines;
+		const float dt = bound( 0.0, host.realtime - last_time, 0.1 );
+
+		last_time = host.realtime;
+		lines += y * ( 60.0f / 32512.0f ) * dt;
+
+		if( lines <= -1.0f )
+		{
+			Con_PageUp( (int)-lines );
+			lines += (int)-lines;
+		}
+		else if( lines >= 1.0f )
+		{
+			Con_PageDown( (int)lines );
+			lines -= (int)lines;
+		}
+		else if( !y )
+			lines = 0.0f;
+		x = y = 0;
+	}
+
+	// L or R held: a quarter of the speed, for aiming
+	if( FBitSet( buf.Buttons, PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER ))
 	{
 		x /= 4;
 		y /= 4;
