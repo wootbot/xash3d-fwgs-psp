@@ -37,13 +37,16 @@ multiplayer works on official servers, and the screen stays readable (who is whe
 
 Frame budget at 60 fps (16.7 ms) for the ceiling scene, roughly:
 
-| Part | Budget | Measured 2026-11-20 (fight1) |
-|---|---|---|
-| Net parsing, prediction, HUD, client frame, sound | <= 4 ms | ~7-8 ms |
-| World, ~1000 polygons | <= 2.5 ms | ~3-4 ms |
-| 64 animated models | <= 6 ms (~90 us each with animation) | grunt ~550 us, MP5 shell ~200 us |
-| Effects, temp entities, sprites, decals | <= 2 ms | ~3-9 ms in a firefight |
-| Slack | ~2 ms | |
+| Part | Budget |
+|---|---|
+| Net parsing, prediction, HUD, client frame, sound | <= 4 ms |
+| World, ~1000 polygons | <= 2.5 ms |
+| 64 animated models | <= 6 ms (~90 us each with animation) |
+| Effects, temp entities, sprites, decals | <= 2 ms |
+| Slack | ~2 ms |
+
+**Where it stands:** fight1 106 fps (2026-11-24, target ~100: reached); the stress scene (`stress3`,
+31 bots and 32 monsters firing) ~25 fps (2026-11-24, target 60: the main open gap).
 
 **What the numbers say so far** (details in the commit messages):
 - Per-model cost is mostly **fixed overhead and bone work, not geometry**: `shell.mdl` is 20
@@ -113,6 +116,25 @@ Frame budget at 60 fps (16.7 ms) for the ceiling scene, roughly:
 
 ---
 
+## SevenKewp client (`SevenKewp_psp/`, its own git repo)
+
+- [x] wootguy/SevenKewp's client ported (`stable` branch), chosen in the menu (Options > Game client,
+      `psp_setclient`, saved in `psp_client.txt`; a client that crashes at startup falls back to HL's).
+- [x] Custom weapons (Uzis and dual Uzis, Eagle laser, M249, sniper rifle, medkit...), HUD icons cut from
+      the full resolution sprites, flashlight lighting the world and other players, spectators in their
+      own scoreboard team, looking around while dead. Online it runs at the 60 fps cap on blastcorpse1.
+- [~] Memory: its custom weapon tables take kernel memory on demand and give it back on disconnect.
+      Online ~1.6 MB of kernel memory is left; singleplayer (c1a0) only ~180 KB (the HL server library
+      loads there too). The session heap peaks at ~4.0 of 4.5 MB online (vanilla client ~3.3).
+- [ ] Melee custom weapons untested.
+
+## Controls and debugging
+
+- [x] SELECT action overlay (`psp_select.txt`), START shows the scores, OSK text input (START sends enter),
+      the stick scrolls the console and scoreboard, L/R slow it down.
+- [x] Wi-Fi debug console: commands, `psp_update` of any game file, `psp_catfile`, screenshots,
+      `psp_restart`, CPU exception reports (`CRASH:` lines, the game keeps running).
+
 ---
 
 ## Phases (summary; details in [phases.md](Documentation/psp/phases.md))
@@ -127,26 +149,32 @@ Frame budget at 60 fps (16.7 ms) for the ceiling scene, roughly:
   section above.
   - [~] Hardware testing of VRAM/textures, clipping, studio, sprites, beams, decals, particles,
         triapi, warp/sky, lightmaps.
-  - [ ] Menu: upstream mainui vs Crow-bar's PSP changes (fonts, 480x272, controls), no submodule fork.
+  - [~] Menu: upstream mainui with PSP changes in a fork (see Risks): plain text buttons, OSK text
+        input, favorite servers kept, d-pad model picker, the client switch.
   - [ ] Engine-side optimizations from the reference as needed (`fsh_psp.c`, hw MP3, VFPU math).
   - [~] Memory: singleplayer fits with headroom; record numbers. With the SevenKewp client, c1a0
         loaded and in game: 180 KB of kernel memory left (largest block 120 KB), session heap 3.0 of
         4.5 MB (2026-12-17). Tight: the server library (1061 KB text, built `-Os`) loads last.
   - **Milestone 2:** singleplayer on par with the old port (menu, new game, save/load, map
     changes, sound, music), launched from the XMB.
+    New game works with both clients (c1a0), map changes tested with the HL client; save/load and
+    music not checked yet.
 - **Phase 3 — PSP networking:** Wi-Fi backend, UDP and TCP working.
   - [~] Clean shutdown: `quit` works; power/sleep events not handled.
   - Untested: DNS names.
   - **Milestone 3:** PSP joins a Xash3D dedicated server on the LAN (Xash protocol).
 - **Phase 4 — GoldSrc protocol:** Milestone 4 (plays on a LAN GoldSrc server) reached 2026-11-17.
-  - [ ] Downloads/custom resources policy (`cl_allowdownload`, size limits, sprays off).
-  - [ ] Voice cleanly disabled.
+  - [~] Downloads: 64 KB pieces to the stick, bzip2 tested. **Open: "Permission denied"** writing
+        `VALVE_downloads/models/player/...` and `tempdecal.wad`, so custom player models never arrive.
+  - [x] Voice works (unaligned reads fixed, `voice_scale` amplifies above 1.0).
   - [ ] Performance/memory on real servers (`rate`, update rates, 32-player maps), PSP config defaults.
 - **Phase 5 — Steam authentication via steam-broker:** ticket from the broker works on the LAN
   server (`sv_lan 1`, not validated by Steam yet).
-  - [ ] Join a real VAC-secured HLDS server over the internet (watch for fake-client kicks).
-  - [ ] Console input on the PSP: on-screen keyboard (`sceUtilityOsk*`) or a server list/favourites UI.
-  - **Milestone 5:** PSP joins an official HLDS server with a Steam ticket from the broker.
+  - [x] Joined a public GoldSrc co-op server over the internet with a Steam ticket (2026-12-15;
+        `connect <addr> gs`). The broker serves one session at a time; ticket waits time out after 10 s.
+  - [ ] A VAC-secured official server not tried yet (watch for fake-client kicks).
+  - [x] Console input on the PSP: the system on-screen keyboard.
+  - **Milestone 5:** reached on a public server (2026-12-15); VAC-secured still to check.
 - **Phase 6 — Release polish:**
   - [ ] EBOOT metadata (title, icon), packaged `valve/` PSP configs + `extras.pak`, `start.cmd`.
   - [ ] Docs: install, Wi-Fi setup, steam-broker setup, known limitations.
@@ -162,4 +190,6 @@ Frame budget at 60 fps (16.7 ms) for the ceiling scene, roughly:
 - **Fake-client kicks** on some GoldSrc servers (upstream known issue).
 - **Submodule changes** (mainui, library_suffix) would need forks — track any here.
   - mainui: fork `wootbot/mainui_cpp`, branch `psp` (on top of upstream `8981066`): L/R switch the
-    server browser tabs (no cursor on the PSP). Rebase it when updating mainui.
+    server browser tabs, no touch/gyro menus, text buttons, saved favorites, d-pad model picker, the
+    client switch. The last 5 commits are local only (not pushed to the fork yet): push them before
+    anyone else builds this repo. Rebase the branch when updating mainui.
