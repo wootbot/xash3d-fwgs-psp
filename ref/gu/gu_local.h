@@ -675,6 +675,13 @@ qboolean R_ViewModelSolid( void );
 void R_StudioDrawMeModels( void );
 void R_StudioFinishMeModels( void );
 extern qboolean psp_late_events; // engine/client/cl_tent.c
+extern qboolean psp_vid_nowait; // engine/platform/psp/vid_psp.c: GL_SwapBuffers doesn't wait for the vblank
+qboolean GU_FifoReady( void );
+void GU_FifoSubmit( int id );
+void *GU_FifoNextBuffer( void );
+void GU_FifoDrain( void );
+void GU_FifoDrop( void );
+void GU_FifoShown( const void *buf );
 void R_StudioMeSync( int list );
 void R_StudioDrawMeModel( cl_entity_t *e );
 extern void (*psp_entities_hook)( qboolean complete );
@@ -803,6 +810,8 @@ typedef struct
 	size_t		list_used;	// by the last one
 	qboolean		list_whole;	// the open list has all of the memory
 	void		*present[2];	// by vert_frame & 1: shown when the GE is done with that list
+	void		*fb[3];		// the framebuffers: draw_buffer and disp_buffer are two of them, the third NULL without GU_FifoReady
+	qboolean		fifo;		// the open list's frame is shown through the vblank queue (GU_FifoSubmit)
 	byte		*vert_vram;	// per-frame vertex memory in VRAM (uncached alias)
 	size_t		vert_vram_size;
 	size_t		vert_vram_used;

@@ -1363,7 +1363,12 @@ void R_EndFrame( void )
 	if( guRender.list_used > guRender.context_list_size )
 		gEngfuncs.Con_Printf( S_ERROR "GE list overflow: %u of %u KB\n", (uint)guRender.list_used >> 10, (uint)guRender.context_list_size >> 10 );
 	guRender.present[guRender.vert_frame & 1] = guRender.draw_buffer;
-	sceGuFinishId( gl_vsync->value ? 2 : guRender.vert_frame & 1 );
+	if( guRender.fifo )
+	{
+		GU_FifoSubmit( guRender.vert_frame & 1 );
+		sceGuFinishId( guRender.vert_frame & 1 );
+	}
+	else sceGuFinishId( gl_vsync->value ? 2 : guRender.vert_frame & 1 );
 	guRender.frame_pending = true;
 	gu_inframe = false;
 }
@@ -1388,7 +1393,8 @@ the one before: everything it reads from memory that changes every frame is ther
 static void R_NextFrame( void )
 {
 	const int last = extGuListId();
-	qboolean whole = !r_ge_async.value || gl_vsync->value != 0.0f;
+	const qboolean fifo = gl_vsync->value != 0.0f && GU_FifoReady();
+	qboolean whole = !r_ge_async.value || ( gl_vsync->value != 0.0f && !fifo );
 
 	if( !guRender.frame_pending )
 		return;
@@ -1407,16 +1413,37 @@ static void R_NextFrame( void )
 		guRender.prev_list = -1;
 	}
 
-	gEngfuncs.GL_SwapBuffers(); // vsync
-	if( gl_vsync->value )
+	// the frames in the queue are shown before the buffers are swapped without it
+	if( guRender.fifo && !fifo )
+	{
+		R_SyncList( last );
+		guRender.prev_list = -1;
+		GU_FifoDrain();
+	}
+
+	psp_vid_nowait = guRender.fifo;
+	gEngfuncs.GL_SwapBuffers(); // vsync, unless the queue's thread shows the frames
+	if( gl_vsync->value && !guRender.fifo )
+	{
 		sceDisplaySetFrameBuf( guRender.draw_buffer, guRender.buffer_width, guRender.buffer_format, PSP_DISPLAY_SETBUF_IMMEDIATE );
+		GU_FifoShown( guRender.draw_buffer );
+	}
 
 	guRender.vert_frame++;
 
 	// swap the buffers.
-	void* p_swap = guRender.disp_buffer;
-	guRender.disp_buffer = guRender.draw_buffer;
-	guRender.draw_buffer = p_swap;
+	if( fifo )
+	{
+		guRender.disp_buffer = guRender.draw_buffer; // the last one, for screenshots
+		guRender.draw_buffer = GU_FifoNextBuffer(); // may wait for a vblank
+	}
+	else
+	{
+		void* p_swap = guRender.disp_buffer;
+		guRender.disp_buffer = guRender.draw_buffer;
+		guRender.draw_buffer = p_swap;
+	}
+	guRender.fifo = fifo;
 
 	// start a new render.
 	GU_OpenList( whole );
@@ -1452,6 +1479,7 @@ void R_DropFrame( void )
 
 	extGuClose( 2 );
 	sceGuSync( GU_SYNC_FINISH, GU_SYNC_WAIT );
+	GU_FifoDrop();
 	R_StudioMeFreeCmds();
 	guRender.vert_frame++;
 	GU_OpenList( true );

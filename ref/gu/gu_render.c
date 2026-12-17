@@ -77,11 +77,207 @@ gurender_t	guRender;
 
 static byte context_list[PSP_GU_LIST_SIZE] __attribute__( ( aligned( 64 ) ) );
 
-// on the GE's finish interrupt: the list's frame onto the screen
+/*
+=============================================================
+
+VSYNC WITH THREE FRAMEBUFFERS
+
+With two, a frame waits for the vblank before the next one starts: one that takes
+longer than a vblank is shown a vblank late, the frames after it don't make up for it
+(mario_puzzle_tr_hla: 15.4 ms frames on average, but each server packet adds ~5 ms to
+its frame, 41 fps). Here a finished frame waits in a queue (GU_Present, on the GE's
+finish interrupt) and a thread shows one at each vblank: the next frame is drawn into
+the third buffer meanwhile, a slow one uses the time the ones before it saved.
+The game is up to two frames ahead of the screen.
+
+=============================================================
+*/
+static struct
+{
+	SceUID		thread;
+	volatile int	quit;
+	volatile int	shown;		// the buffer on the screen, -1 not one of them
+	volatile int	showing;		// taken from the queue, about to be shown, -1 none
+	volatile int	queue[3];		// finished, shown one a vblank from queue[0] on
+	volatile int	queued;
+	volatile int	inflight[2];	// by GE list id: a frame not finished yet, -1 none
+} gu_fifo = { -1, 0, -1, -1, { 0 }, 0, { -1, -1 } };
+
+static int GU_FifoIndex( const void *buf )
+{
+	for( int i = 0; i < 3; i++ )
+	{
+		if( guRender.fb[i] == buf )
+			return i;
+	}
+	return -1;
+}
+
+static int GU_FifoThread( SceSize args, void *argp )
+{
+	while( !gu_fifo.quit )
+	{
+		sceDisplayWaitVblankStart();
+
+		int intr = sceKernelCpuSuspendIntr();
+		const int b = gu_fifo.queued > 0 ? gu_fifo.queue[0] : -1;
+
+		if( b >= 0 )
+		{
+			for( int i = 1; i < gu_fifo.queued; i++ )
+				gu_fifo.queue[i - 1] = gu_fifo.queue[i];
+			gu_fifo.queued--;
+			gu_fifo.showing = b;
+		}
+		sceKernelCpuResumeIntr( intr );
+
+		if( b < 0 )
+			continue;
+
+		// in the vblank: no tearing
+		sceDisplaySetFrameBuf( guRender.fb[b], guRender.buffer_width, guRender.buffer_format, PSP_DISPLAY_SETBUF_IMMEDIATE );
+
+		intr = sceKernelCpuSuspendIntr();
+		gu_fifo.shown = b;
+		gu_fifo.showing = -1;
+		sceKernelCpuResumeIntr( intr );
+	}
+	return 0;
+}
+
+static void GU_FifoStart( void )
+{
+	guRender.fb[2] = valloc( guRender.buffer_width * guRender.screen_height * guRender.buffer_bpp );
+	if( !guRender.fb[2] )
+	{
+		gEngfuncs.Con_Printf( S_WARN "%s: no VRAM for a third framebuffer, vsync waits for the vblank\n", __func__ );
+		return;
+	}
+
+	gu_fifo.quit = false;
+	gu_fifo.shown = GU_FifoIndex( guRender.disp_buffer );
+	gu_fifo.queued = 0;
+	gu_fifo.inflight[0] = gu_fifo.inflight[1] = -1;
+	gu_fifo.thread = sceKernelCreateThread( "gu_vblank", GU_FifoThread, 0x10, 0x1000, 0, NULL );
+	if( gu_fifo.thread < 0 || sceKernelStartThread( gu_fifo.thread, 0, NULL ) < 0 )
+	{
+		gEngfuncs.Con_Printf( S_WARN "%s: no vblank thread (0x%08x), vsync waits for the vblank\n", __func__, gu_fifo.thread );
+		if( gu_fifo.thread >= 0 )
+			sceKernelDeleteThread( gu_fifo.thread );
+		gu_fifo.thread = -1;
+	}
+}
+
+static void GU_FifoStop( void )
+{
+	if( gu_fifo.thread >= 0 )
+	{
+		SceUInt timeout = 200000;
+
+		gu_fifo.quit = true;
+		sceKernelWaitThreadEnd( gu_fifo.thread, &timeout );
+		sceKernelDeleteThread( gu_fifo.thread );
+		gu_fifo.thread = -1;
+	}
+	gu_fifo.queued = 0;
+	gu_fifo.inflight[0] = gu_fifo.inflight[1] = -1;
+}
+
+qboolean GU_FifoReady( void )
+{
+	return gu_fifo.thread >= 0;
+}
+
+// R_EndFrame: the frame of the list with this id goes into the queue when the GE is done with it
+void GU_FifoSubmit( int id )
+{
+	// the finish interrupt of the list before last with this id is over (R_SyncList)
+	for( int i = 0; gu_fifo.inflight[id] >= 0 && i < 1000; i++ )
+		sceKernelDelayThread( 50 );
+
+	gu_fifo.inflight[id] = GU_FifoIndex( guRender.draw_buffer );
+}
+
+// R_NextFrame: a buffer that isn't on the screen, in the queue or being drawn by the GE
+void *GU_FifoNextBuffer( void )
+{
+	for( int tries = 0; ; tries++ )
+	{
+		const int intr = sceKernelCpuSuspendIntr();
+		uint used = 0;
+
+		if( gu_fifo.shown >= 0 )
+			used |= BIT( gu_fifo.shown );
+		if( gu_fifo.showing >= 0 )
+			used |= BIT( gu_fifo.showing );
+		for( int i = 0; i < gu_fifo.queued; i++ )
+			used |= BIT( gu_fifo.queue[i] );
+		for( int i = 0; i < 2; i++ )
+		{
+			if( gu_fifo.inflight[i] >= 0 )
+				used |= BIT( gu_fifo.inflight[i] );
+		}
+		sceKernelCpuResumeIntr( intr );
+
+		for( int i = 0; i < 3; i++ )
+		{
+			if( !FBitSet( used, BIT( i )))
+				return guRender.fb[i];
+		}
+
+		// a lost finish interrupt would wait forever
+		if( tries > 30 )
+		{
+			gEngfuncs.Con_Printf( S_ERROR "%s: no free framebuffer (shown %d, %d queued, in flight %d %d)\n", __func__,
+				gu_fifo.shown, gu_fifo.queued, gu_fifo.inflight[0], gu_fifo.inflight[1] );
+			gu_fifo.inflight[0] = gu_fifo.inflight[1] = -1;
+			gu_fifo.queued = 0;
+		}
+		sceDisplayWaitVblankStart();
+	}
+}
+
+// before the framebuffers are swapped without it: what's queued is shown
+void GU_FifoDrain( void )
+{
+	for( int i = 0; ( gu_fifo.queued > 0 || gu_fifo.inflight[0] >= 0 || gu_fifo.inflight[1] >= 0 ) && i < 4; i++ )
+		sceDisplayWaitVblankStart();
+	gu_fifo.inflight[0] = gu_fifo.inflight[1] = -1;
+	gu_fifo.queued = 0;
+	sceDisplayWaitVblankStart();
+}
+
+// R_DropFrame: the frame won't be shown
+void GU_FifoDrop( void )
+{
+	gu_fifo.inflight[0] = gu_fifo.inflight[1] = -1;
+}
+
+// shown without the queue
+void GU_FifoShown( const void *buf )
+{
+	gu_fifo.shown = GU_FifoIndex( buf );
+}
+
+// on the GE's finish interrupt: the list's frame onto the screen, or into the queue
 static void GU_Present( int id )
 {
-	if( id < 2 && guRender.present[id] )
+	if( id >= 2 )
+		return;
+
+	if( gu_fifo.inflight[id] >= 0 )
+	{
+		if( gu_fifo.queued < 3 )
+			gu_fifo.queue[gu_fifo.queued++] = gu_fifo.inflight[id];
+		gu_fifo.inflight[id] = -1;
+		return;
+	}
+
+	if( guRender.present[id] )
+	{
 		sceDisplaySetFrameBuf( guRender.present[id], guRender.buffer_width, guRender.buffer_format, PSP_DISPLAY_SETBUF_IMMEDIATE );
+		gu_fifo.shown = GU_FifoIndex( guRender.present[id] );
+	}
 }
 
 /*
@@ -138,6 +334,9 @@ static qboolean GU_Init( void )
 		gEngfuncs.Con_Printf( S_ERROR "%s: can't allocate framebuffers in VRAM\n", __func__ );
 		return false;
 	}
+	guRender.fb[0] = guRender.draw_buffer;
+	guRender.fb[1] = guRender.disp_buffer;
+	guRender.fb[2] = NULL;
 
 	guRender.context_list = context_list;
 	guRender.context_list_size = sizeof( context_list );
@@ -221,6 +420,8 @@ static qboolean GU_Init( void )
 	sceDisplayWaitVblankStart();
 	sceGuDisplay( GU_TRUE );
 
+	GU_FifoStart();
+
 	// Start a new render.
 	GU_OpenList( true );
 
@@ -238,15 +439,18 @@ static void GU_Shutdown( void )
 	// Finish rendering.
 	sceGuFinish();
 	sceGuSync( GU_SYNC_FINISH, GU_SYNC_WAIT );
+	GU_FifoStop();
 
 	// Shut down the display.
 	sceGuTerm();
 
 	// Free the buffers.
-	if( guRender.draw_buffer )
-		vfree( guRender.draw_buffer );
-	if( guRender.disp_buffer )
-		vfree( guRender.disp_buffer );
+	for( int i = 0; i < 3; i++ )
+	{
+		if( guRender.fb[i] )
+			vfree( guRender.fb[i] );
+		guRender.fb[i] = NULL;
+	}
 	if( guRender.depth_buffer )
 		vfree( guRender.depth_buffer );
 

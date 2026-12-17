@@ -113,6 +113,11 @@ Frame budget at 60 fps (16.7 ms) for the ceiling scene, roughly:
       texture and vertex fetches from RAM slow the CPUs down: the textures in sight move into VRAM
       now. Left: vertices and commands from RAM, fewer vertices, less overdraw.
 - [ ] The non-render floor: engine-side traces, delta parsing, HUD and client frame (same math).
+- [~] Converted maps with hundreds of brush entities (`mario_puzzle_tr_hla` floor puzzle, 281 in view):
+      20.6 -> 60 fps with vsync (2026-12-17). Brush models with an origin are batched on both CPUs,
+      the node table takes shared leaves, the reach cache takes every physent, and vsync uses three
+      framebuffers. Left there: each server packet costs ~5 ms (parse 1.5, process 2.6, solid list
+      1.1) plus ~1.5 ms of prediction again, and the main CPU waits ~2.7 ms for the ME's brush job.
 
 ---
 

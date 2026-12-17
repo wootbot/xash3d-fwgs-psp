@@ -166,13 +166,15 @@ static void VID_CheckCmdFile( void )
 	Cbuf_AddText( buf );
 }
 
+qboolean psp_vid_nowait; // ref_gu shows its frames at the vblank itself (GU_FifoReady)
+
 void GL_SwapBuffers( void )
 {
 	VID_CheckAutoShot();
 	VID_CheckCmdFile();
 
 	// ref_gu swaps the buffers itself
-	if( vid_psp.vsync )
+	if( vid_psp.vsync && !psp_vid_nowait )
 		sceDisplayWaitVblankStart();
 }
 

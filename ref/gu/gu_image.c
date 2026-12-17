@@ -1884,7 +1884,7 @@ void GU_MemStats( gu_memstats_t *out )
 		}
 
 		if( addr == GU_VRAM_ADDR( guRender.draw_buffer ) || addr == GU_VRAM_ADDR( guRender.disp_buffer )
-			|| addr == GU_VRAM_ADDR( guRender.depth_buffer ))
+			|| ( guRender.fb[2] && addr == GU_VRAM_ADDR( guRender.fb[2] )) || addr == GU_VRAM_ADDR( guRender.depth_buffer ))
 			kind = GUMEM_SCREEN;
 		else if( guRender.vert_vram && addr == GU_VRAM_ADDR( guRender.vert_vram ))
 			kind = GUMEM_VERTS;
