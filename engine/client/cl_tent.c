@@ -3200,6 +3200,16 @@ dlight_t *CL_AllocDlight( int key )
 	return CL_AllocDlightSlot( key );
 }
 
+/*
+the client library's lights: those with a key stay with r_dynamic 0 too, they
+last (SevenKewp's flashlight of a map's own size, key 1337). Its one-shot ones
+(key 0: muzzle flashes, explosions) go where CL_AllocDlight puts them
+*/
+dlight_t *CL_AllocDlightClient( int key )
+{
+	return key ? CL_AllocDlightSlot( key ) : CL_AllocDlight( key );
+}
+
 static dlight_t *CL_AllocDlightSlot( int key )
 #else
 dlight_t *CL_AllocDlight( int key )
@@ -3419,7 +3429,12 @@ static void CL_UpdateFlashlight( cl_entity_t *ent )
 
 static void R_EntityDimlight( cl_entity_t *ent, int key )
 {
+#if XASH_PSP
+	// other players' flashlights glow around them with r_dynamic 0 too
+	dlight_t *dl = ent->player ? CL_AllocDlightSlot( key ) : CL_AllocDlight( key );
+#else
 	dlight_t *dl = CL_AllocDlight( key );
+#endif
 
 	VectorCopy( ent->origin, dl->origin );
 	dl->color.r = dl->color.g = dl->color.b = 100;

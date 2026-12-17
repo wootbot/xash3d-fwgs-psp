@@ -3784,7 +3784,11 @@ static efx_api_t gEfxApi =
 	R_BeamLightning,
 	R_BeamPoints,
 	R_BeamRing,
+#if XASH_PSP
+	CL_AllocDlightClient,
+#else
 	CL_AllocDlight,
+#endif
 	CL_AllocElight,
 	CL_TempEntAlloc,
 	CL_TempEntAllocNoModel,
