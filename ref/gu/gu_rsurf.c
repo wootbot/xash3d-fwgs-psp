@@ -1574,12 +1574,15 @@ static int R_WorldNodeAdd( const model_t *world, const mnode_t *node, int parent
 	{
 		const int l = (const mleaf_t *)node - world->leafs;
 
-		// the solid children are all leaf 0, never in the PVS
+		// the solid children are all leaf 0, never in the PVS. Converted maps share others
+		// too (mario_puzzle_tr_hla: sky leaves under 2 to 20 nodes, all of the Media Engine's
+		// work was the main CPU's there): R_MarkLeaves goes up from the parent
+		// Mod_SetParent set last, the same as this one
 		if( l >= 0 && l <= world->numleafs && wn_leafnode[l] != WS_NONE )
 		{
-			if( node->contents == CONTENTS_SOLID )
-				return wn_leafnode[l];
-			return -1;
+			if( node->contents != CONTENTS_SOLID && parent >= 0 )
+				wn_nodes[wn_leafnode[l]].parent = parent;
+			return wn_leafnode[l];
 		}
 	}
 
