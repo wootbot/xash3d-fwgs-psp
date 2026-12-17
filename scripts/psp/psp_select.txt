@@ -7,13 +7,13 @@
 L : Console : toggleconsole
 R : Suicide : kill
 
-Up : Spray logo : impulse 201
+Up : Tertiary : impulse 222
 Down : Flashlight : impulse 100
 Left : Drop weapon : drop
 Right : Drop ammo : dropammo
 
 Triangle : Command Menu : +commandmenu
-Circle : Skip : .skip
+Circle : Spray Logo : impulse 201
 Square : Chat : messagemode
 Cross : Thirdperson : .thirdperson
 
