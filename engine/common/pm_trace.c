@@ -389,8 +389,10 @@ trace and position test walked all of them, two cache misses each (~60 us a
 trace with ~37 physents). Between PM_BeginReachCache and PM_EndReachCache their
 absolute link boxes are kept in one small array (an infinite box for the ones
 that can't be culled), and so is the list of the physents that can have contents.
+Room for all of them: converted maps have hundreds of brush entities (mario_puzzle_tr_hla:
+~245 in view: prediction took 4 ms a frame walking physent_t, 1.2 ms with the cache).
 */
-#define PM_REACH_MAX 128
+#define PM_REACH_MAX MAX_PHYSENTS
 static struct
 {
 	const playermove_t *pmove;
