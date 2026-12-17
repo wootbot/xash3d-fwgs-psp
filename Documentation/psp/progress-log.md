@@ -1564,3 +1564,42 @@ on the server with bots), `cmd follownext 0`, `cmd specmode 4` (first person). S
   Now only before the map's precache. Tested: entities visible on the busy server.
 - Open: downloads fail with "Permission denied" writing `VALVE_downloads/models/player/<name>/...`
   (and `tempdecal.wad`), so custom player models never arrive.
+
+## 2026-12-17: singleplayer with the SevenKewp client, a crash handler for the Wi-Fi console
+
+- `map c1a0` with the SevenKewp client failed: the Half-Life server library (one ~1.3 MB block)
+  loads into the kernel memory the client DLL leaves, and the client's bss held 1 MB of tables only a
+  SevenKewp server uses (64 custom weapons at 6.5 KB, the entity name table, the weapon event pool,
+  advanced sprite arguments). They now come from the kernel (`sceKernelAllocPartitionMemory`, high end
+  of user memory) when a SevenKewp server first uses them, and go back on disconnect: the engine calls
+  the client's `HUD_PSPReleaseMemory` export from `CL_Disconnect`. Client bss 1025 -> 304 KB.
+- The server library is built `-Os --gc-sections` (text 1309 -> 1061 KB; `-Ofast` before). It only
+  runs in singleplayer. `--gc-sections` needs a copy of the SDK linker script with
+  `KEEP(*(.pspexp))`: the export table is only reached through its start marker.
+- Numbers in c1a0 (SevenKewp client, all HL weapons given): kernel 180 KB free (largest block 120 KB),
+  session heap 3.0 of 4.5 MB, 69-79 fps at the spawn. Online (blastcorpse1, dual Uzis and the Eagle
+  given): 1500 KB kernel free; disconnect gives the custom weapons back (1728 KB).
+- Crash 1: an address error (exc 5) in `Vector::Vector()` whenever a `CWeaponCustom` was constructed at
+  run time. `custom_weapon.h` is `#pragma pack(1)`: `MeleeOpts::attackOffset` is at an odd offset and
+  Vector's constructor zeroes it with `sw`. On the PSP it's a plain struct of three floats now.
+- Crash 2 (`impulse 101` in c1a0): custom weapons were made for slots Half-Life doesn't use (21, 23,
+  ..., 63) until the kernel ran out; then the fallback object (NULL `pev`) was written through. The
+  PSP prediction shortcut copied only some fields of skipped slots into the predicted state, and the
+  engine's `CL_CopyLocalState` doesn't copy weapons: stale `m_iId` values looked like weapons the
+  player has. Skipped slots copy the whole `weapon_data_t` now; the fallback has its own entvars.
+- `HPAK_AddLump` copied the whole `custom.hpk` (~500 KB with 50 sprays) to `custom.hp2` on the stick
+  on every map load, only to find the player's logo already in it and delete the copy. It looks first
+  now (PSP only).
+- **Catching crashes over Wi-Fi** (debug code, not committed): an unhandled CPU exception freezes the
+  whole PSP (watchdog and network threads too), and some power it off. A default exception handler
+  keeps it alive long enough to report:
+  - `sceKernelRegisterDefaultExceptionHandler` (found with `sctrlHENFindFunction("sceExceptionManager",
+    "ExceptionManagerForKernel", 0x565C0B0E)`) called through `kuKernelCall`, with the handler's
+    address `| 0x80000000` as `pspDebugInstallErrorHandler` does; the plain user address never fired.
+  - The handler (asm, starts with two nops) gets v0/v1 in COP0 control registers $4/$5: it saves all
+    registers into a record, skips the faulting instruction (EPC += 4, += 8 in a branch delay slot),
+    restores v0/v1 with `cfc0` and `eret`s. The game limps on; the watchdog thread prints `CRASH:`
+    lines with module+offset (`sceKernelGetModuleIdList`/`sceKernelQueryModuleInfo`) for
+    `psp-addr2line` on the unstripped ELF.
+  - It found both crashes above on the first try, where before the PSP froze or shut down.
+- Open: `tempdecal.wad` and downloads still fail with "Permission denied" (see 2026-12-15).

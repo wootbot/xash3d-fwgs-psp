@@ -1841,6 +1841,18 @@ void CL_Disconnect( void )
 	SteamBroker_TerminateGameConnection();
 	CL_ClearState ();
 
+#if XASH_PSP
+	// the client DLL gives back the kernel memory it took for this server (the SevenKewp
+	// client's custom weapons): the singleplayer server DLL is loaded from there
+	if( clgame.hInstance )
+	{
+		void (*pfnReleaseMemory)( void ) = COM_GetProcAddress( clgame.hInstance, "HUD_PSPReleaseMemory" );
+
+		if( pfnReleaseMemory )
+			pfnReleaseMemory();
+	}
+#endif
+
 	S_StopBackgroundTrack ();
 	SCR_EndLoadingPlaque (); // get rid of loading plaque
 

@@ -129,7 +129,9 @@ Frame budget at 60 fps (16.7 ms) for the ceiling scene, roughly:
         triapi, warp/sky, lightmaps.
   - [ ] Menu: upstream mainui vs Crow-bar's PSP changes (fonts, 480x272, controls), no submodule fork.
   - [ ] Engine-side optimizations from the reference as needed (`fsh_psp.c`, hw MP3, VFPU math).
-  - [ ] Memory: singleplayer fits with headroom; record numbers.
+  - [~] Memory: singleplayer fits with headroom; record numbers. With the SevenKewp client, c1a0
+        loaded and in game: 180 KB of kernel memory left (largest block 120 KB), session heap 3.0 of
+        4.5 MB (2026-12-17). Tight: the server library (1061 KB text, built `-Os`) loads last.
   - **Milestone 2:** singleplayer on par with the old port (menu, new game, save/load, map
     changes, sound, music), launched from the XMB.
 - **Phase 3 — PSP networking:** Wi-Fi backend, UDP and TCP working.

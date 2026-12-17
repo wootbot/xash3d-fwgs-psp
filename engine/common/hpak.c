@@ -195,6 +195,40 @@ static qboolean HPAK_FindResource( hpak_info_t *hpk, byte *hash, resource_t *pRe
 	return false;
 }
 
+#if XASH_PSP
+/*
+=================
+HPAK_HasLump
+
+the lump is usually there already (the player's own logo, on every map):
+check before copying the whole pack to the memory stick only to delete it
+=================
+*/
+static qboolean HPAK_HasLump( file_t *f, const byte *hash )
+{
+	hpak_header_t header;
+	hpak_lump_t lump;
+	int count;
+
+	if( FS_Read( f, &header, sizeof( header )) != sizeof( header ) || header.version != IDHPAK_VERSION )
+		return false;
+
+	if( FS_Seek( f, header.infotableofs, SEEK_SET ) != 0 || FS_Read( f, &count, sizeof( count )) != sizeof( count ))
+		return false;
+
+	for( int i = 0; i < count && i < HPAK_MAX_ENTRIES; i++ )
+	{
+		if( FS_Read( f, &lump, sizeof( lump )) != sizeof( lump ))
+			return false;
+
+		if( !memcmp( lump.resource.rgucMD5_hash, hash, sizeof( lump.resource.rgucMD5_hash )))
+			return true;
+	}
+
+	return false;
+}
+#endif
+
 void HPAK_AddLump( qboolean bUseQueue, const char *name, resource_t *pResource, byte *pData, file_t *pFile )
 {
 	hpak_lump_t	*pCurrentEntry = NULL;
@@ -255,6 +289,15 @@ void HPAK_AddLump( qboolean bUseQueue, const char *name, resource_t *pResource, 
 		HPAK_CreatePak( name, pResource, pData, pFile );
 		return;
 	}
+
+#if XASH_PSP
+	if( HPAK_HasLump( file_src, pResource->rgucMD5_hash ))
+	{
+		FS_Close( file_src );
+		return;
+	}
+	FS_Seek( file_src, 0, SEEK_SET );
+#endif
 
 	Q_strncpy( dstname, srcname, sizeof( dstname ));
 	COM_ReplaceExtension( dstname, ".hp2", sizeof( dstname ));
