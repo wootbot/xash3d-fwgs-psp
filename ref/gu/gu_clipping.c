@@ -220,6 +220,40 @@ void GU_ClipRestoreWorldFrustum( void )
 
 /*
 =================
+GU_ClipSetTranslatedFrustum
+
+the clipping frustum for a model only moved to origin: the world planes with
+their distances moved (n.(x + o) + d is n.x + d + n.o), ~1 us instead of the
+matrix product of GU_ClipSetModelFrustum
+=================
+*/
+void GU_ClipSetTranslatedFrustum( const vec3_t origin )
+{
+	for( int i = 0; i < 4; i++ )
+	{
+		const float *p = clip_planes_world[i];
+
+		clip_planes[i][0] = p[0];
+		clip_planes[i][1] = p[1];
+		clip_planes[i][2] = p[2];
+		clip_planes[i][3] = p[3] + p[0] * origin[0] + p[1] * origin[1] + p[2] * origin[2];
+	}
+
+	__asm__ volatile(
+		".set		push\n"
+		".set		noreorder\n"
+		"lv.q		C700,  0(%0)\n"
+		"lv.q		C710, 16(%0)\n"
+		"lv.q		C720, 32(%0)\n"
+		"lv.q		C730, 48(%0)\n"
+		".set		pop\n"
+		::	"r"( clip_planes )
+		:	"memory"
+	);
+}
+
+/*
+=================
 GU_ClipSetModelFrustum
 
 Calculate the clipping frustum for dynamic objects

@@ -1391,14 +1391,15 @@ texture and per lightmap page through them.
 typedef struct
 {
 	short		mins[3], maxs[3];	// rounded outwards
-	uint16_t	pad0;
+	uint16_t	slot;		// chained: the model matrix it is drawn with (ws_slotorg)
 	uint16_t	texflags;
 	gu_vert_t	*verts;		// the texture pass vertices, then the lightmap ones
 	byte		numverts;
 	byte		lightmap;
 	uint16_t	texnext;		// the next visible one with this texture
 	uint16_t	lmnext;		// the next visible one on this lightmap page
-	uint16_t	pad[3];
+	uint16_t	batch, round;	// first surface of a brush model: its instances in a static batch
+	uint16_t	used;		// R_MeBrushesDraw: ws_usestamp when chained or drawn since the last passes
 } gu_wsurf_t;
 
 static void R_MeWorldFree( void );
@@ -1438,6 +1439,16 @@ static int		ws_numslowtextures = -1;	// -1: look at all of them
 static uint16_t		ws_dlit[WS_MAX_DLIT];
 static int		ws_numdlit;
 static qboolean		ws_dlit_overflow;
+
+// R_DrawStaticBrushModels chains the static brush models of all origins together: a
+// chained surface keeps the slot of its origin, the chains load its translation when it
+// changes. Everything else is chained and drawn in slot 0 (the world's matrix, or the
+// one R_DrawBrushModel loaded): the chains don't touch the matrix there.
+#define WS_MAX_SLOTS	256
+static vec3_t		ws_slotorg[WS_MAX_SLOTS];
+static int		ws_numslots;
+static uint16_t		ws_chainslot;	// the slot chained surfaces get
+static uint16_t		ws_drawslot;	// the slot whose matrix is loaded
 
 /*
 =================
@@ -2207,6 +2218,7 @@ void GU_WorldSurfsNewFrame( void )
 
 	ws_numdlit = 0;
 	ws_dlit_overflow = false;
+	ws_chainslot = ws_drawslot = 0; // a dropped frame may have left them
 }
 
 /*
@@ -2311,6 +2323,44 @@ static void R_WorldSurfChain( int i )
 	ws_texhead[tex] = i;
 	w->lmnext = ws_lmhead[w->lightmap];
 	ws_lmhead[w->lightmap] = i;
+	w->slot = ws_chainslot;
+}
+
+/*
+=================
+R_TranslateModel
+
+the model matrix and the clipping frustum of a brush model moved to origin, unrotated
+=================
+*/
+static void R_TranslateModel( const vec3_t origin )
+{
+	if( VectorIsNull( origin ))
+	{
+		R_LoadIdentity();
+		GU_ClipRestoreWorldFrustum();
+		return;
+	}
+
+	Matrix4x4_CreateFromEntity( RI.objectMatrix, vec3_origin, origin, 1.0f );
+	sceGumMatrixMode( GU_MODEL );
+	GL_LoadMatrix( RI.objectMatrix );
+	sceGumUpdateMatrix();
+	tr.modelviewIdentity = false;
+	GU_ClipSetTranslatedFrustum( origin );
+}
+
+// the matrix of a chained surface's slot, for the chains
+static void R_WorldSurfSlot( int slot )
+{
+	if( slot )
+		R_TranslateModel( ws_slotorg[slot] );
+	else
+	{
+		R_LoadIdentity();
+		GU_ClipRestoreWorldFrustum();
+	}
+	ws_drawslot = slot;
 }
 
 /*
@@ -2382,6 +2432,8 @@ the texture pass, in R_DrawTextureChains
 */
 static void R_WorldSurfsDrawTextures( void )
 {
+	const int slot = ws_drawslot;
+
 	for( int i = 0; i < ws_numtextures; i++ )
 	{
 		const int tex = ws_textures[i];
@@ -2390,6 +2442,8 @@ static void R_WorldSurfsDrawTextures( void )
 
 		for( int s = ws_texhead[tex]; s != WS_NONE; s = ws_surfs[s].texnext )
 		{
+			if( ws_surfs[s].slot != ws_drawslot )
+				R_WorldSurfSlot( ws_surfs[s].slot );
 			R_WorldSurfDraw( &ws_surfs[s], ws_surfs[s].verts );
 			r_stats.c_world_polys++;
 		}
@@ -2398,6 +2452,8 @@ static void R_WorldSurfsDrawTextures( void )
 	}
 
 	ws_numtextures = 0;
+	if( ws_drawslot != slot )
+		R_WorldSurfSlot( slot );
 }
 
 /*
@@ -2413,6 +2469,7 @@ static void R_WorldSurfsDrawLightmaps( int page )
 		return;
 
 	float last[2] = { -1.0f, -1.0f };
+	const int slot = ws_drawslot;
 
 	for( int s = ws_lmhead[page]; s != WS_NONE; s = ws_surfs[s].lmnext )
 	{
@@ -2423,6 +2480,9 @@ static void R_WorldSurfsDrawLightmaps( int page )
 			break;
 		if( !R_LmPolyCheck( poly, w->numverts, __func__ ))
 			continue;
+
+		if( w->slot != ws_drawslot )
+			R_WorldSurfSlot( w->slot );
 
 		uint *p = extGuCmdBegin();
 
@@ -2435,6 +2495,8 @@ static void R_WorldSurfsDrawLightmaps( int page )
 	uint *p = extGuCmdBegin();
 	extGuCmdEnd( R_LmCoordResetCmds( p ));
 	ws_lmhead[page] = WS_NONE;
+	if( ws_drawslot != slot )
+		R_WorldSurfSlot( slot );
 }
 
 /*
@@ -2471,7 +2533,7 @@ static CVAR_DEFINE_AUTO( r_brushes_me, "1", FCVAR_ARCHIVE, "the same for the sta
 #define MEWORLD_CMDS	24576	// GE commands of all lists of a frame (deluge_beta_v3: up to ~13600 with 1 word a lightmap draw, now 5: CLOAD, the lightmap coordinates)
 #define MEWORLD_BUFFERS	3	// the GE may still read the lists of two frames (R_NextFrame), R_MeWorldEarly writes the next one's
 #define MEWORLD_MAXBIND	48	// GE commands of one bind
-#define MEWORLD_MAXBRUSHES	128	// static brush models
+#define MEWORLD_MAXBRUSHES	384	// static brush models (mario_puzzle_tr_hla: ~280 in view)
 #define MEWORLD_BACKSIDE	BIT( 15 )	// meworld_res_t.who: CULL_BACKSIDE
 
 enum
@@ -2493,6 +2555,7 @@ typedef struct
 	uint16_t		slow[MEWORLD_MAXLIST];
 	uint16_t		clip[MEWORLD_MAXLIST];
 	uint16_t		who[MEWORLD_MAXLIST];	// of a slow one: the brush model in the job, MEWORLD_BACKSIDE
+	uint16_t		clipwho[MEWORLD_MAXLIST];	// of one in clip: the brush model
 } meworld_res_t;
 
 typedef struct
@@ -2505,7 +2568,8 @@ typedef struct
 	{
 		const gu_vert_t	*verts;	// not read from the surface again: they are far apart
 		uint16_t		texnext, lmnext;
-		byte		numverts, pad[3];
+		byte		numverts, pad;
+		uint16_t		who;	// the brush model in the job
 	} vis[MEWORLD_MAXVIS];
 	uint16_t		texhead[WS_TEXTURE + 1], textail[WS_TEXTURE + 1], textures[WS_TEXTURE + 1];
 	uint16_t		lmhead[MAX_LIGHTMAPS];
@@ -2538,6 +2602,8 @@ typedef struct
 	int		numvis, numtextures;
 	meworld_res_t	*res;
 	int		who;
+	const float	(*cplanes)[4];	// R_MeClipIsRequired's: moved for a brush model with an origin
+	const float	(*origins)[3];	// of the brush models (who), NULL for the world
 } meworld_job_t;
 
 // posted while the world's job may still run: in cache lines of its own
@@ -2547,6 +2613,7 @@ typedef struct
 	float		front;		// backface culling: 1 or -1, 0 off
 	int		numbrushes;
 	meworld_brush_t	brushes[MEWORLD_MAXBRUSHES];
+	float		origins[MEWORLD_MAXBRUSHES][3];
 } meworld_brushjob_t;
 
 static struct
@@ -2595,7 +2662,7 @@ static CVAR_DEFINE_AUTO( r_world_me_early, "1", FCVAR_ARCHIVE, "walk the world f
 #define MEWORLD_OUT	((volatile meworld_out_t *)( 0x40000000 | (uintptr_t)r_meworld.job.out ))
 
 // R_WorldBoxClip without the VFPU
-static int R_MeBoxClip( const meworld_job_t *job, const short *box, uint clipflags )
+static int R_MeBoxClipPlanes( const float (*planes)[4], const float (*absplanes)[4], const short *box, uint clipflags )
 {
 	const float x0 = box[0], y0 = box[1], z0 = box[2];
 	const float x1 = box[3], y1 = box[4], z1 = box[5];
@@ -2606,8 +2673,8 @@ static int R_MeBoxClip( const meworld_job_t *job, const short *box, uint clipfla
 	while( flags )
 	{
 		const int i = __builtin_ctz( flags );
-		const float *p = job->planes[i];
-		const float *a = job->absplanes[i];
+		const float *p = planes[i];
+		const float *a = absplanes[i];
 		const float dist = p[0] * cx + p[1] * cy + p[2] * cz + p[3];
 		const float reach = a[0] * ex + a[1] * ey + a[2] * ez;
 
@@ -2622,6 +2689,11 @@ static int R_MeBoxClip( const meworld_job_t *job, const short *box, uint clipfla
 	return clipflags;
 }
 
+static int R_MeBoxClip( const meworld_job_t *job, const short *box, uint clipflags )
+{
+	return R_MeBoxClipPlanes( job->planes, job->absplanes, box, clipflags );
+}
+
 // GU_ClipIsRequired without the VFPU
 static qboolean R_MeClipIsRequired( const meworld_job_t *job, const gu_vert_t *v, int numverts )
 {
@@ -2629,7 +2701,7 @@ static qboolean R_MeClipIsRequired( const meworld_job_t *job, const gu_vert_t *v
 	{
 		for( int i = 8; i < 12; i++ )
 		{
-			const float *p = job->planes[i];
+			const float *p = job->cplanes[i];
 
 			if( p[0] * v->xyz[0] + p[1] * v->xyz[1] + p[2] * v->xyz[2] + p[3] < 0.0f )
 				return true;
@@ -2662,7 +2734,10 @@ static void R_MeSurf( meworld_job_t *job, int i, const gu_wsurf_t *w, uint left 
 	if( FBitSet( left, WB_GUARD ) && R_MeClipIsRequired( job, w->verts, w->numverts ))
 	{
 		if( res->numclip < MEWORLD_MAXLIST )
+		{
+			res->clipwho[res->numclip] = job->who;
 			res->clip[res->numclip++] = i;
+		}
 		else job->full = true;
 		return;
 	}
@@ -2678,6 +2753,7 @@ static void R_MeSurf( meworld_job_t *job, int i, const gu_wsurf_t *w, uint left 
 
 	out->vis[n].verts = w->verts;
 	out->vis[n].numverts = w->numverts;
+	out->vis[n].who = job->who & ~MEWORLD_BACKSIDE;
 	// the nearest first: what they hide fails the depth test
 	if( out->texhead[tex] == WS_NONE )
 	{
@@ -2800,7 +2876,7 @@ static void R_MeNodesWalk( meworld_job_t *job, int n, uint clipflags )
 }
 
 // R_CullBox and R_SortBrushModelSurfaces for a model that doesn't blend
-static void R_MeBrush( meworld_job_t *job, const meworld_brush_t *m, float front, int who )
+static void R_MeBrush( meworld_job_t *job, const meworld_brush_t *m, const float *origin, float front, int who )
 {
 	const int left = R_MeBoxClip( job, m->mins, job->clipflags );
 
@@ -2809,6 +2885,28 @@ static void R_MeBrush( meworld_job_t *job, const meworld_brush_t *m, float front
 
 	const uint clipflags = m->cullsurfs ? left : left & WB_GUARD;
 	const gu_bsurf_t *b = &bs_surfs[m->firstsurf - bs_first];
+	const float (*planes)[4] = job->planes;
+	float moved[12][4];
+	vec3_t org;
+
+	// the surfaces are in model space: the planes moved back by the origin
+	// (n.(x + o) + d is n.x + d + n.o), the view too
+	if( origin[0] != 0.0f || origin[1] != 0.0f || origin[2] != 0.0f )
+	{
+		for( int k = 0; k < 12; k++ )
+		{
+			const float *p = job->planes[k];
+
+			moved[k][0] = p[0];
+			moved[k][1] = p[1];
+			moved[k][2] = p[2];
+			moved[k][3] = p[3] + p[0] * origin[0] + p[1] * origin[1] + p[2] * origin[2];
+		}
+		planes = moved;
+		VectorSubtract( job->org, origin, org );
+	}
+	else VectorCopy( job->org, org );
+	job->cplanes = planes;
 
 	for( int i = m->firstsurf; i < m->firstsurf + m->numsurfs; i++, b++ )
 	{
@@ -2830,7 +2928,7 @@ static void R_MeBrush( meworld_job_t *job, const meworld_brush_t *m, float front
 				continue;
 		}
 
-		if( front != 0.0f && front * ( DotProduct( job->org, b->normal ) - b->dist ) <= BACKFACE_EPSILON )
+		if( front != 0.0f && front * ( DotProduct( org, b->normal ) - b->dist ) <= BACKFACE_EPSILON )
 		{
 			if( !FBitSet( b->flags, BS_TURB ))
 				continue;
@@ -2838,7 +2936,7 @@ static void R_MeBrush( meworld_job_t *job, const meworld_brush_t *m, float front
 		}
 		else if( clipflags )
 		{
-			surfleft = R_MeBoxClip( job, b->mins, clipflags );
+			surfleft = R_MeBoxClipPlanes( planes, job->absplanes, b->mins, clipflags );
 
 			if( surfleft < 0 )
 				continue;
@@ -2847,6 +2945,8 @@ static void R_MeBrush( meworld_job_t *job, const meworld_brush_t *m, float front
 		job->who = who | back;
 		R_MeSurf( job, i, w, surfleft );
 	}
+
+	job->cplanes = job->planes;
 }
 
 static qboolean R_MeSpace( meworld_job_t *job, int words )
@@ -2892,6 +2992,41 @@ static qboolean R_MeDrawVerts( meworld_job_t *job, const gu_vert_t *verts, int n
 	return true;
 }
 
+// the model matrix of a brush model moved to origin (sceGuSetMatrix( GU_MODEL ))
+static qboolean R_MeModelMatrix( meworld_job_t *job, const float *origin )
+{
+	if( !R_MeSpace( job, 13 ))
+		return false;
+
+	uint *p = job->p;
+
+	*p++ = 58 << 24; // MODEL matrix from the first element
+	for( int i = 0; i < 4; i++ )
+	{
+		for( int j = 0; j < 3; j++ )
+		{
+			const union { float f; uint u; } v = { .f = i < 3 ? ( i == j ? 1.0f : 0.0f ) : origin[j] };
+
+			*p++ = ( 59 << 24 ) | ( v.u >> 8 ); // MODEL matrix element
+		}
+	}
+	job->p = p;
+	return true;
+}
+
+// the brush model's origin for the next draw: false if the list is full
+static qboolean R_MeOrigin( meworld_job_t *job, float *cur, int who )
+{
+	static const float zero[3] = { 0.0f, 0.0f, 0.0f };
+	const float *o = who >= 0 ? job->origins[who] : zero;
+
+	if( o[0] == cur[0] && o[1] == cur[1] && o[2] == cur[2] )
+		return true;
+
+	VectorCopy( o, cur );
+	return R_MeModelMatrix( job, o );
+}
+
 static uint32_t R_MeListBegin( meworld_job_t *job )
 {
 	if( !R_MeSpace( job, 2 ))
@@ -2934,6 +3069,7 @@ static const texture_t *R_MeTextureFrame( const meworld_job_t *job, const textur
 static void R_MeCommands( meworld_job_t *job )
 {
 	meworld_out_t *out = job->out;
+	float cur[3] = { 0.0f, 0.0f, 0.0f };
 
 	job->res->texlist = R_MeListBegin( job );
 
@@ -2946,11 +3082,16 @@ static void R_MeCommands( meworld_job_t *job )
 
 		for( int n = out->texhead[tex]; n != WS_NONE; n = out->vis[n].texnext )
 		{
+			if( job->origins && !R_MeOrigin( job, cur, out->vis[n].who ))
+				return;
 			if( !R_MeDrawVerts( job, out->vis[n].verts, out->vis[n].numverts ))
 				return;
 		}
 	}
 
+	// the lists end with the model matrix they started with
+	if( job->origins && !R_MeOrigin( job, cur, -1 ))
+		return;
 	R_MeListEnd( job );
 	job->res->lmlist = R_MeListBegin( job );
 
@@ -2973,6 +3114,8 @@ static void R_MeCommands( meworld_job_t *job )
 				job->badlm++;
 				continue;
 			}
+			if( job->origins && !R_MeOrigin( job, cur, out->vis[n].who ))
+				return;
 			if( !R_MeSpace( job, 5 ))
 				return;
 			*job->p++ = LM_CLOAD;
@@ -2982,6 +3125,8 @@ static void R_MeCommands( meworld_job_t *job )
 		}
 	}
 
+	if( job->origins && !R_MeOrigin( job, cur, -1 ))
+		return;
 	if( !R_MeSpace( job, 4 ))
 		return;
 	job->p = R_LmCoordResetCmds( job->p );
@@ -3027,6 +3172,8 @@ static void R_MeWorldJob( void *arg )
 	job->full = false;
 	job->p = job->cmds;
 	job->who = 0;
+	job->cplanes = job->planes;
+	job->origins = NULL;
 
 	R_MeResultBegin( job, MEWORLD_WORLD );
 	if( wn_visframe[0] == job->visframecount )
@@ -3040,6 +3187,9 @@ static void R_MeBrushesJob( void *arg )
 	const meworld_brushjob_t *bjob = arg;
 	meworld_job_t *job = bjob->world;
 
+	job->cplanes = job->planes;
+	job->origins = bjob->origins;
+
 	for( int r = MEWORLD_BRUSHES; r <= MEWORLD_ABRUSHES; r++ )
 	{
 		R_MeResultBegin( job, r );
@@ -3047,11 +3197,13 @@ static void R_MeBrushesJob( void *arg )
 		for( int i = 0; i < bjob->numbrushes; i++ )
 		{
 			if( bjob->brushes[i].result == r )
-				R_MeBrush( job, &bjob->brushes[i], bjob->front, i );
+				R_MeBrush( job, &bjob->brushes[i], bjob->origins[i], bjob->front, i );
 		}
 
 		R_MeResultEnd( job );
 	}
+
+	job->origins = NULL;
 }
 
 void R_MeWorldWait( void )
@@ -3381,17 +3533,22 @@ qboolean R_MeBrushClassify( const cl_entity_t *e, meworld_brush_t *m )
 		return false;
 
 	// R_StaticBrushModel
-	if( !VectorIsNull( e->origin ) || !VectorIsNull( e->angles ) || FBitSet( e->curstate.effects, EF_FULLBRIGHT ) || e->curstate.frame )
+	if( !VectorIsNull( e->angles ) || FBitSet( e->curstate.effects, EF_FULLBRIGHT ) || e->curstate.frame )
 		return false;
 
 	// with an effect it may be invisible: CL_FxBlend
 	if( e->curstate.rendermode != kRenderNormal && ( e->curstate.rendermode != kRenderTransAlpha || e->curstate.renderfx != kRenderFxNone || e->curstate.renderamt <= 0 ))
 		return false;
 
+	// where it is (the surfaces are culled in model space)
 	for( int j = 0; j < 3; j++ )
 	{
-		m->mins[j] = bound( -32768, (int)( mod->mins[j] - 1.0f ), 32767 );
-		m->maxs[j] = bound( -32768, (int)( mod->maxs[j] + 1.0f ), 32767 );
+		const float lo = e->origin[j] + mod->mins[j] - 1.0f, hi = e->origin[j] + mod->maxs[j] + 1.0f;
+
+		if( lo < -32768.0f || hi > 32767.0f )
+			return false;
+		m->mins[j] = (int)lo;
+		m->maxs[j] = (int)hi;
 	}
 
 	// R_MeBrush can't do these: R_DrawStaticBrushModels draws this one
@@ -3406,9 +3563,10 @@ qboolean R_MeBrushClassify( const cl_entity_t *e, meworld_brush_t *m )
 	m->result = e->curstate.rendermode == kRenderNormal ? MEWORLD_BRUSHES : MEWORLD_ABRUSHES;
 	m->cullsurfs = true;
 	m->watersides = FBitSet( e->curstate.effects, EF_WATERSIDES ) ? true : false;
-	m->waterz = mod->mins[2] + 1.0f;
+	m->waterz = e->origin[2] + mod->mins[2] + 1.0f; // as R_SortBrushModelSurfaces
 	return true;
 }
+
 
 static void R_MeBrushesAdd( cl_entity_t **list, int count, const mecull_t *cull, int numcull, const uint16_t *order, byte *grouped, qboolean dlights )
 {
@@ -3425,10 +3583,16 @@ static void R_MeBrushesAdd( cl_entity_t **list, int count, const mecull_t *cull,
 
 		grouped[i] = R_GROUPED_ME;
 		r_meworld.ents[bjob->numbrushes] = list[i];
+		VectorCopy( list[i]->origin, bjob->origins[bjob->numbrushes] );
 		bjob->brushes[bjob->numbrushes++] = c->brush;
 
 		if( dlights )
-			R_PushDlightsForBmodel( list[i]->model, tr.dlightframecount, RI.objectMatrix );
+		{
+			matrix4x4 m;
+
+			Matrix4x4_CreateFromEntity( m, vec3_origin, list[i]->origin, 1.0f );
+			R_PushDlightsForBmodel( list[i]->model, tr.dlightframecount, m );
+		}
 	}
 }
 
@@ -3491,18 +3655,100 @@ static void R_MeCallList( uint *list )
 	*list = 0;
 }
 
-// polygons that need clipping, and the lists
-static void R_MeResultUse( const volatile meworld_res_t *res )
+// the slot of a brush model's origin in the chains, -1 when they are full
+static int R_MeSlot( const float *origin )
+{
+	if( VectorIsNull( origin ))
+		return 0;
+
+	for( int i = 1; i < ws_numslots; i++ )
+	{
+		if( VectorCompare( ws_slotorg[i], origin ))
+			return i;
+	}
+
+	if( ws_numslots == WS_MAX_SLOTS )
+		return -1;
+
+	VectorCopy( origin, ws_slotorg[ws_numslots] );
+	return ws_numslots++;
+}
+
+// R_MeBrushesDraw: a brush model drawn at several origins (kz_lain's func_doors share
+// models in pairs) can have a surface to clip at more than one. The chains take it once:
+// chained twice, it linked to itself and drawing the chain never ended (the main thread
+// spun, the network stack's threads below it starved, the PSP looked frozen). Its next
+// copies wait in ws_later for a round of their own, after the passes of the chains
+#define WS_MAX_LATER	256
+static struct { uint16_t surf, who; } ws_later[WS_MAX_LATER];
+static int		ws_numlater;
+static uint16_t		ws_usestamp;
+
+static void R_MeNewStamp( void )
+{
+	if( ++ws_usestamp == 0 )
+		ws_usestamp = 1;
+}
+
+// a polygon to clip into the chains; origins: of the brush models, NULL for the world's
+static void R_MeChainClipped( int surf, int who, const float (*origins)[3] )
+{
+	int slot = 0;
+
+	if( origins )
+	{
+		if( ws_surfs[surf].used == ws_usestamp )
+		{
+			if( ws_numlater < WS_MAX_LATER )
+			{
+				ws_later[ws_numlater].surf = surf;
+				ws_later[ws_numlater].who = who;
+				ws_numlater++;
+			}
+			return;
+		}
+
+		slot = R_MeSlot( origins[who & ~MEWORLD_BACKSIDE] );
+		if( slot < 0 )
+			return;
+		ws_surfs[surf].used = ws_usestamp;
+	}
+
+	ClearBits( ws_surfs[surf].texflags, WS_NOCLIP );
+	ws_chainslot = slot;
+	R_WorldSurfChain( surf );
+}
+
+// the copies that waited, for the next round: some may wait again
+static void R_MeChainLater( const float (*origins)[3] )
+{
+	static struct { uint16_t surf, who; } now[WS_MAX_LATER];
+	const int n = ws_numlater;
+
+	memcpy( now, ws_later, n * sizeof( now[0] ));
+	guRender.list_stats.later += n;
+	ws_numlater = 0;
+	R_MeNewStamp();
+
+	for( int i = 0; i < n; i++ )
+		R_MeChainClipped( now[i].surf, now[i].who, origins );
+	ws_chainslot = 0;
+}
+
+// polygons that need clipping, and the lists; origins: of the brush models
+static void R_MeResultUse( const volatile meworld_res_t *res, const float (*origins)[3] )
 {
 	const int numclip = res->numclip;
 
-	for( int i = 0; i < numclip; i++ )
+	if( origins )
 	{
-		const int surf = res->clip[i];
-
-		ClearBits( ws_surfs[surf].texflags, WS_NOCLIP );
-		R_WorldSurfChain( surf );
+		ws_numlater = 0;
+		R_MeNewStamp();
 	}
+
+	for( int i = 0; i < numclip; i++ )
+		R_MeChainClipped( res->clip[i], origins ? res->clipwho[i] : 0, origins );
+	ws_chainslot = 0;
 
 	r_stats.c_world_polys += res->numpolys;
 	if( r_meworld.job.badlm )
@@ -3554,11 +3800,13 @@ static qboolean R_MeWorldEnd( void )
 	for( int i = 0; i < numslow; i++ )
 		R_WorldSurfSlow( res->slow[i] );
 
-	R_MeResultUse( res );
+	R_MeResultUse( res, NULL );
 	ws_skyseen = res->skyseen;
 	r_stats.c_world_leafs += res->leafs;
 	return true;
 }
+
+static void R_StaticBrushPasses( qboolean chains );
 
 /*
 =================
@@ -3613,21 +3861,51 @@ qboolean R_MeBrushesDraw( void )
 
 		// not after a frame without a lightmap pass
 		memset( ws_lmhead, 0xff, sizeof( ws_lmhead ));
+		ws_numslots = 1;
 
-		for( int i = 0; i < numslow; i++ )
+		// the passes of a slow surface need its matrix: drawn before the next origin,
+		// and before a copy of a surface drawn since (its lightmap chain would link to itself)
+		const float *origin = vec3_origin;
+		qboolean pending = false;
+
+		R_MeNewStamp();
+		for( int i = 0; i <= numslow; i++ )
 		{
-			const int surf = res->slow[i], who = res->who[i];
+			const int surf = i < numslow ? res->slow[i] : 0, who = i < numslow ? res->who[i] : 0;
+			const float *o = i < numslow ? r_meworld.ents[who & ~MEWORLD_BACKSIDE]->origin : vec3_origin;
+			const qboolean again = i < numslow && ws_surfs[surf].used == ws_usestamp;
+
+			if( !VectorCompare( o, origin ) || again )
+			{
+				if( again )
+					R_MeNewStamp();
+				if( pending )
+				{
+					R_StaticBrushPasses( false );
+					R_SetRenderMode( r_meworld.ents[first] );
+					GL_SetupFogColorForSurfaces();
+					pending = false;
+				}
+				R_TranslateModel( o );
+				VectorSubtract( RI.cullorigin, o, tr.modelorg );
+				origin = o;
+			}
+
+			if( i == numslow )
+				break;
 
 			// R_RenderBrushPoly updates it now, unless dlit
 			if( !FBitSet( ws_surfs[surf].texflags, WS_DLIT ))
 				ClearBits( ws_surfs[surf].texflags, WS_STALE );
+			ws_surfs[surf].used = ws_usestamp;
 
 			RI.currententity = r_meworld.ents[who & ~MEWORLD_BACKSIDE];
 			RI.currentmodel = RI.currententity->model;
 			R_RenderBrushPoly( &WORLDMODEL->surfaces[surf], FBitSet( who, MEWORLD_BACKSIDE ) ? CULL_BACKSIDE : CULL_VISIBLE );
+			pending = true;
 		}
 
-		R_MeResultUse( res );
+		R_MeResultUse( res, r_meworld.brushjob.origins );
 		R_MeCallList( &r_meworld.texlist );
 		R_WorldSurfsDrawTextures();
 
@@ -3639,6 +3917,19 @@ qboolean R_MeBrushesDraw( void )
 		R_RenderDetails();
 		r_meworld.lmlist = 0;
 
+		// the copies of polygons to clip that were in the chains already, a round each
+		while( ws_numlater > 0 )
+		{
+			R_SetRenderMode( r_meworld.ents[first] );
+			GL_SetupFogColorForSurfaces();
+			memset( gl_lms.lightmap_surfaces, 0, sizeof( gl_lms.lightmap_surfaces ));
+			gl_lms.dynamic_surfaces = NULL;
+			memset( ws_lmhead, 0xff, sizeof( ws_lmhead ));
+			ws_numslots = 1; // the chains drew with slot 0's matrix loaded again
+			R_MeChainLater( r_meworld.brushjob.origins );
+			R_StaticBrushPasses( true );
+		}
+
 		if( gl_polyoffset_bmodels.value )
 			GL_PopPolygonOffset();
 
@@ -3646,6 +3937,7 @@ qboolean R_MeBrushesDraw( void )
 		sceGuAlphaFunc( GU_GREATER, DEFAULT_ALPHATEST, 0xff );
 		sceGuDisable( GU_BLEND );
 		sceGuDepthMask( GU_FALSE );
+		ws_chainslot = ws_drawslot = 0;
 	}
 
 	return true;
@@ -3684,14 +3976,7 @@ static qboolean R_WorldSurfChainBrush( const msurface_t *surf )
 		SetBits( w->texflags, WS_NOCLIP );
 	else ClearBits( w->texflags, WS_NOCLIP );
 
-	const int i = w - ws_surfs;
-	const int tex = w->texflags & WS_TEXTURE;
-	if( ws_texhead[tex] == WS_NONE )
-		ws_textures[ws_numtextures++] = tex;
-	w->texnext = ws_texhead[tex];
-	ws_texhead[tex] = i;
-	w->lmnext = ws_lmhead[w->lightmap];
-	ws_lmhead[w->lightmap] = i;
+	R_WorldSurfChain( w - ws_surfs );
 	return true;
 }
 #endif // XASH_PSP
@@ -4780,13 +5065,36 @@ static int R_SortBrushModelSurfaces( cl_entity_t *e, model_t *clmodel, vec3_t mi
 
 	// only static ents can be culled by frustum
 	uint clipflags = R_StaticEntity( e ) ? RI.frustum.clipFlags : 0;
+	const gl_frustum_t *frustum = &RI.frustum;
+
+	// a model that is only moved (an origin, no angles): its surfaces in model space
+	// against the frustum moved back by the origin (n.(x + o) >= d is n.x >= d - n.o).
+	// Converted maps give most brush entities an origin (mario_puzzle_tr_hla: a 586
+	// face floor, all drawn before), many at one origin: the last one is kept
+	if( bs && !clipflags && VectorIsNull( e->angles ))
+	{
+		static gl_frustum_t moved;
+		static vec3_t movedorg;
+		static int movedframe = -1;
+
+		if( movedframe != tr.framecount || !VectorCompare( movedorg, e->origin ))
+		{
+			moved = RI.frustum;
+			for( int i = 0; i < FRUSTUM_PLANES; i++ )
+				moved.planes[i].dist -= DotProduct( moved.planes[i].normal, e->origin );
+			VectorCopy( e->origin, movedorg );
+			movedframe = tr.framecount;
+		}
+		frustum = &moved;
+		clipflags = RI.frustum.clipFlags;
+	}
 
 	// the surfaces of a model inside a plane are too
 	if( bs && clipflags )
 	{
 		for( int i = 0; i < FRUSTUM_PLANES; i++ )
 		{
-			const mplane_t *p = &RI.frustum.planes[i];
+			const mplane_t *p = &frustum->planes[i];
 			vec3_t near;
 
 			if( !FBitSet( clipflags, BIT( i )))
@@ -4832,7 +5140,7 @@ static int R_SortBrushModelSurfaces( cl_entity_t *e, model_t *clmodel, vec3_t mi
 				const vec3_t mins = { b->mins[0], b->mins[1], b->mins[2] };
 				const vec3_t maxs = { b->maxs[0], b->maxs[1], b->maxs[2] };
 
-				if( GL_FrustumCullBox( &RI.frustum, mins, maxs, clipflags ))
+				if( GL_FrustumCullBox( frustum, mins, maxs, clipflags ))
 					continue;
 			}
 
@@ -5045,8 +5353,10 @@ void R_DrawBrushModel( cl_entity_t *e )
 =================
 R_StaticBrushModel
 
-brush models that sit at the world origin unrotated (func_wall and friends) and
-draw without blending: R_DrawStaticBrushModels draws a row of them in one go
+unrotated brush models (func_wall and friends) that draw without blending:
+R_DrawStaticBrushModels draws a row of them in one go. Most sit at the world
+origin; converted maps give them other origins (mario_puzzle_tr_hla: 238 floor
+tiles at ~45 origins, the floor under them, ~115 us each through R_DrawBrushModel)
 =================
 */
 qboolean R_StaticBrushModel( const cl_entity_t *e )
@@ -5054,7 +5364,7 @@ qboolean R_StaticBrushModel( const cl_entity_t *e )
 	if( !e->model || e->model->type != mod_brush || !FBitSet( RI.rvp.flags, RF_DRAW_WORLD ))
 		return false;
 
-	if( !VectorIsNull( e->origin ) || !VectorIsNull( e->angles ))
+	if( !VectorIsNull( e->angles ))
 		return false;
 
 	if( FBitSet( gp_host->features, ENGINE_QUAKE_COMPATIBLE ) || r_showhull->value > 0.0f )
@@ -5063,102 +5373,10 @@ qboolean R_StaticBrushModel( const cl_entity_t *e )
 	return e->curstate.rendermode == kRenderNormal || e->curstate.rendermode == kRenderTransAlpha;
 }
 
-/*
-=================
-R_DrawStaticBrushModels
-
-R_DrawBrushModel for models that pass R_StaticBrushModel and share a render mode:
-they need no model matrix or frustum, and the render state, decal, lightmap,
-fullbright and detail passes are set up once for all of them. They write depth
-and don't blend, so drawing them before the translucent entities sorted
-between them gives the same picture.
-=================
-*/
-void R_DrawStaticBrushModels( cl_entity_t **ents, int count )
+// the passes after the texture pass of the surfaces drawn so far: the slow ones (R_RenderBrushPoly)
+// left them for the model matrix loaded now, the chains load their own
+static void R_StaticBrushPasses( qboolean chains )
 {
-	static struct { cl_entity_t *e; int first; } runs[MAX_VISIBLE_PACKET];
-	int num_runs = 0, num_sorted = 0;
-
-	if( count <= 0 )
-		return;
-
-	cl_entity_t *e0 = ents[0];
-
-	memset( gl_lms.lightmap_surfaces, 0, sizeof( gl_lms.lightmap_surfaces ));
-	gl_lms.dynamic_surfaces = NULL;
-
-	R_LoadIdentity();
-	VectorCopy( RI.cullorigin, tr.modelorg );
-
-	for( int i = 0; i < count && num_runs < MAX_VISIBLE_PACKET; i++ )
-	{
-		cl_entity_t *e = ents[i];
-		model_t *clmodel = e->model;
-
-		// R_DrawStaticBrushGroup keeps the sum of nummodelsurfaces within max_surfaces
-		if( num_sorted + clmodel->nummodelsurfaces > gpGlobals->max_surfaces )
-			break;
-
-		if( R_CullBox( clmodel->mins, clmodel->maxs ))
-			continue;
-
-		e->visframe = tr.realframecount; // visible
-		R_PushDlightsForBmodel( clmodel, tr.dlightframecount, RI.objectMatrix );
-
-		RI.currententity = e;
-		RI.currentmodel = clmodel;
-		const int n = R_SortBrushModelSurfaces( e, clmodel, clmodel->mins, num_sorted );
-		if( !n )
-			continue;
-
-		runs[num_runs].e = e;
-		runs[num_runs].first = num_sorted;
-		num_runs++;
-		num_sorted += n;
-	}
-
-	if( !num_runs )
-		return;
-
-	R_SetRenderMode( e0 );
-	GL_SetupFogColorForSurfaces();
-
-	if( gl_polyoffset_bmodels.value )
-		GL_PushPolygonOffset( -0.5f, -gl_polyoffset_bmodels.value );
-
-	// the surfaces that allow it through the world's chains: lightmapped (R_BlendLightmaps
-	// below checks the last entity only), the first texture frames. R_StaticBrushModel
-	// lets kRenderNormal and kRenderTransAlpha through, R_SetRenderMode set the alpha test.
-	qboolean chains = ws_surfs && !r_fullbright->value && WORLDMODEL->lightdata;
-
-	for( int r = 0; r < num_runs && chains; r++ )
-	{
-		if( FBitSet( runs[r].e->curstate.effects, EF_FULLBRIGHT ) || runs[r].e->curstate.frame )
-			chains = false;
-	}
-
-	// the world's lightmap pass emptied them; not after a frame without one
-	if( chains )
-		memset( ws_lmhead, 0xff, sizeof( ws_lmhead ));
-
-	for( int r = 0; r < num_runs; r++ )
-	{
-		const int end = r + 1 < num_runs ? runs[r + 1].first : num_sorted;
-
-		// texture animation reads the entity's frame
-		RI.currententity = runs[r].e;
-		RI.currentmodel = RI.currententity->model;
-
-		for( int i = runs[r].first; i < end; i++ )
-		{
-			msurface_t *surf = gpGlobals->draw_surfaces[i].surf;
-			const int cull = gpGlobals->draw_surfaces[i].cull;
-
-			if( !chains || cull != CULL_VISIBLE || !R_WorldSurfChainBrush( surf ))
-				R_RenderBrushPoly( surf, cull );
-		}
-	}
-
 	if( chains )
 		R_WorldSurfsDrawTextures();
 
@@ -5169,13 +5387,201 @@ void R_DrawStaticBrushModels( cl_entity_t **ents, int count )
 	R_RenderFullbrights();
 	R_RenderDetails();
 
-	if( gl_polyoffset_bmodels.value )
-		GL_PopPolygonOffset();
-
 	sceGuDisable( GU_ALPHA_TEST );
 	sceGuAlphaFunc( GU_GREATER, DEFAULT_ALPHATEST, 0xff );
 	sceGuDisable( GU_BLEND );
 	sceGuDepthMask( GU_FALSE );
+
+	memset( gl_lms.lightmap_surfaces, 0, sizeof( gl_lms.lightmap_surfaces ));
+	gl_lms.dynamic_surfaces = NULL;
+
+	// without a lightmap pass (R_HasLightmap) they're still chained
+	if( chains )
+		memset( ws_lmhead, 0xff, sizeof( ws_lmhead ));
+}
+
+/*
+=================
+R_DrawStaticBrushModels
+
+R_DrawBrushModel for models that pass R_StaticBrushModel and share a render mode,
+sorted by origin: the render state, decal, lightmap, fullbright and detail passes
+are set up once for all of them. Each origin gets a slot: the model matrix and the
+clipping frustum are loaded when it changes, also in the chains, where its surfaces
+are drawn with the others of their texture and lightmap page. A slow surface
+(R_RenderBrushPoly) leaves passes for the matrix it was drawn with: they are drawn
+before the next origin. They write depth and don't blend, so drawing them before
+the translucent entities sorted between them gives the same picture.
+=================
+*/
+void R_DrawStaticBrushModels( cl_entity_t **ents, int count )
+{
+	if( count <= 0 )
+		return;
+
+	cl_entity_t *e0 = ents[0];
+
+	// the surfaces that allow it through the world's chains: lightmapped (R_BlendLightmaps
+	// checks the last entity only), the first texture frames. R_StaticBrushModel
+	// lets kRenderNormal and kRenderTransAlpha through, R_SetRenderMode sets the alpha test.
+	qboolean chains = ws_surfs && !r_fullbright->value && WORLDMODEL->lightdata;
+
+	for( int i = 0; i < count && chains; i++ )
+	{
+		if( FBitSet( ents[i]->curstate.effects, EF_FULLBRIGHT ) || ents[i]->curstate.frame )
+			chains = false;
+	}
+
+	// a model drawn at several origins (instanced tiles) can be in the chains and the
+	// lists of the slow surfaces once: its surfaces link to the next one. Its first instance
+	// is drawn in round 0, the second in round 1...: the passes are drawn between rounds.
+	// A model that isn't in ws_surfs has a round of its own.
+	static cl_entity_t *order[MAX_VISIBLE_PACKET];
+	static int rounds[MAX_VISIBLE_PACKET], start[MAX_VISIBLE_PACKET + 2];
+	static uint16_t batch;
+	int maxround = 0, numown = 0;
+
+	if( ++batch == 0 )
+		batch = 1;
+
+	for( int i = 0; i < count; i++ )
+	{
+		const model_t *mod = ents[i]->model;
+
+		if( ws_surfs && mod->surfaces == WORLDMODEL->surfaces && mod->firstmodelsurface < ws_numsurfs )
+		{
+			gu_wsurf_t *w = &ws_surfs[mod->firstmodelsurface];
+
+			if( w->batch != batch )
+			{
+				w->batch = batch;
+				w->round = 0;
+			}
+			rounds[i] = w->round++;
+			maxround = Q_max( maxround, rounds[i] );
+		}
+		else rounds[i] = -1;
+	}
+
+	for( int i = 0; i < count; i++ )
+	{
+		if( rounds[i] < 0 )
+			rounds[i] = maxround + 1 + numown++;
+	}
+
+	// counting sort by round, in origin order within a round
+	const int numrounds = maxround + 1 + numown;
+	memset( start, 0, ( numrounds + 1 ) * sizeof( start[0] ));
+	for( int i = 0; i < count; i++ )
+		start[rounds[i] + 1]++;
+	for( int r = 0; r < numrounds; r++ )
+		start[r + 1] += start[r];
+	for( int i = 0; i < count; i++ )
+		order[start[rounds[i]]++] = ents[i];
+
+	memset( gl_lms.lightmap_surfaces, 0, sizeof( gl_lms.lightmap_surfaces ));
+	gl_lms.dynamic_surfaces = NULL;
+
+	const float *origin = NULL;
+	qboolean begun = false, slow = false;
+	int round = 0;
+
+	ws_numslots = 1;
+
+	for( int i = 0; i < count; i++ )
+	{
+		cl_entity_t *e = order[i];
+		model_t *clmodel = e->model;
+		vec3_t mins, maxs;
+
+		// start[r] is where round r ends in order[] now
+		if( i == start[round] )
+		{
+			while( i == start[round] )
+				round++;
+
+			if( begun )
+			{
+				R_StaticBrushPasses( chains );
+				R_SetRenderMode( e0 );
+				GL_SetupFogColorForSurfaces();
+				slow = false;
+			}
+		}
+
+		if( !origin || !VectorCompare( e->origin, origin ))
+		{
+			// the passes of the slow surfaces need their matrix, the chains run out of slots
+			if( begun && ( slow || ws_numslots == WS_MAX_SLOTS ))
+			{
+				R_StaticBrushPasses( chains );
+				R_SetRenderMode( e0 );
+				GL_SetupFogColorForSurfaces();
+				slow = false;
+			}
+			if( ws_numslots == WS_MAX_SLOTS )
+				ws_numslots = 1;
+
+			R_TranslateModel( e->origin );
+			VectorSubtract( RI.cullorigin, e->origin, tr.modelorg );
+			VectorCopy( e->origin, ws_slotorg[ws_numslots] );
+			ws_chainslot = ws_drawslot = ws_numslots++;
+			origin = e->origin;
+		}
+
+		VectorAdd( origin, clmodel->mins, mins );
+		VectorAdd( origin, clmodel->maxs, maxs );
+		if( R_CullBox( mins, maxs ))
+			continue;
+
+		e->visframe = tr.realframecount; // visible
+		R_PushDlightsForBmodel( clmodel, tr.dlightframecount, RI.objectMatrix );
+
+		// texture animation reads the entity's frame
+		RI.currententity = e;
+		RI.currentmodel = clmodel;
+		const int n = R_SortBrushModelSurfaces( e, clmodel, mins, 0 );
+		if( !n )
+			continue;
+
+		if( !begun )
+		{
+			R_SetRenderMode( e0 );
+			GL_SetupFogColorForSurfaces();
+
+			if( gl_polyoffset_bmodels.value )
+				GL_PushPolygonOffset( -0.5f, -gl_polyoffset_bmodels.value );
+
+			// the world's lightmap pass emptied them; not after a frame without one
+			if( chains )
+				memset( ws_lmhead, 0xff, sizeof( ws_lmhead ));
+			begun = true;
+		}
+
+		for( int j = 0; j < n; j++ )
+		{
+			msurface_t *surf = gpGlobals->draw_surfaces[j].surf;
+			const int cull = gpGlobals->draw_surfaces[j].cull;
+
+			if( !chains || cull != CULL_VISIBLE || !R_WorldSurfChainBrush( surf ))
+			{
+				R_RenderBrushPoly( surf, cull );
+				slow = true;
+			}
+		}
+	}
+
+	if( begun )
+	{
+		R_StaticBrushPasses( chains );
+
+		if( gl_polyoffset_bmodels.value )
+			GL_PopPolygonOffset();
+	}
+
+	ws_chainslot = ws_drawslot = 0;
+	R_LoadIdentity();
+	GU_ClipRestoreWorldFrustum();
 }
 
 /*

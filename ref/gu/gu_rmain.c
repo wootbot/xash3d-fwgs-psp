@@ -837,14 +837,28 @@ void R_DrawFog( void )
 R_DrawStaticBrushGroup
 
 draws list[start] and the static brush models after it in the list that share
-its render mode (R_StaticBrushModel) in one go, marks them in grouped[]
+its render mode (R_StaticBrushModel) in one go, sorted by origin, marks them in grouped[]
 =============
 */
+static int R_OriginCompare( const void *a, const void *b )
+{
+	const float *o1 = ( *(const cl_entity_t **)a )->origin;
+	const float *o2 = ( *(const cl_entity_t **)b )->origin;
+
+	for( int i = 0; i < 3; i++ )
+	{
+		if( o1[i] != o2[i] )
+			return o1[i] < o2[i] ? -1 : 1;
+	}
+	return 0;
+}
+
 static void R_DrawStaticBrushGroup( cl_entity_t **list, int count, int start, byte *grouped, qboolean trans )
 {
 	static cl_entity_t *ents[MAX_VISIBLE_PACKET];
 	const int rendermode = list[start]->curstate.rendermode;
-	int n = 0, surfs = 0;
+	qboolean sorted = true;
+	int n = 0;
 
 	for( int i = start; i < count; i++ )
 	{
@@ -859,15 +873,14 @@ static void R_DrawStaticBrushGroup( cl_entity_t **list, int count, int start, by
 		if( trans && rendermode != kRenderNormal && CL_FxBlend( e ) <= 0 )
 			continue;
 
-		if( n && surfs + e->model->nummodelsurfaces > gpGlobals->max_surfaces )
-		{
-			R_DrawStaticBrushModels( ents, n );
-			n = surfs = 0;
-		}
-
+		if( n && sorted && R_OriginCompare( &ents[n - 1], &e ) > 0 )
+			sorted = false;
 		ents[n++] = e;
-		surfs += e->model->nummodelsurfaces;
 	}
+
+	// an origin's matrix is loaded once
+	if( !sorted )
+		qsort( ents, n, sizeof( ents[0] ), R_OriginCompare );
 
 	R_DrawStaticBrushModels( ents, n );
 }
@@ -1314,10 +1327,10 @@ void GU_ListStats_f( void )
 		}
 	}
 
-	gEngfuncs.Con_Printf( "GELIST: peak %u KB of %u (world up to %u, after it %u), %u frames (%u whole), world full %u, studio skipped %u | KB:frames%s\n",
+	gEngfuncs.Con_Printf( "GELIST: peak %u KB of %u (world up to %u, after it %u), %u frames (%u whole), world full %u, studio skipped %u, brush surfaces in later rounds %u | KB:frames%s\n",
 		(uint)guRender.list_stats.peak >> 10, PSP_GU_LIST_SIZE >> 10, (uint)guRender.list_stats.world_peak >> 10,
 		(uint)guRender.list_stats.rest_peak >> 10, guRender.list_stats.frames, guRender.list_stats.whole,
-		guRender.list_stats.world_full, guRender.list_stats.studio_skip, hist );
+		guRender.list_stats.world_full, guRender.list_stats.studio_skip, guRender.list_stats.later, hist );
 	memset( &guRender.list_stats, 0, sizeof( guRender.list_stats ));
 }
 

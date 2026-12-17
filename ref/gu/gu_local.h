@@ -633,6 +633,7 @@ uint getTriBrightness( float brightness );
 void GU_ClipSetWorldFrustum( const matrix4x4 in );
 void GU_ClipRestoreWorldFrustum( void );
 void GU_ClipSetModelFrustum( const matrix4x4 in );
+void GU_ClipSetTranslatedFrustum( const vec3_t origin );
 qboolean GU_ClipBoxInside( const vec3_t mins, const vec3_t maxs );
 
 // a surface's bounds, kept as shorts in mextrasurf_t
@@ -820,6 +821,7 @@ typedef struct
 		uint	hist[16];	// frames by KB used, 64 KB steps
 		uint	world_full;	// world surfaces left out
 		uint	studio_skip;	// studio models left out
+		uint	later;		// copies of brush model surfaces drawn in a later round (R_MeBrushesDraw)
 	} list_stats;
 } gurender_t;
 
