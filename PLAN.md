@@ -10,9 +10,9 @@ Base: upstream `master` @ `11ed246c` (2026-11-08). Reference: `reference/xash3d-
 This file keeps only the current targets and the open items. More detail lives in:
 - **[Documentation/psp/phases.md](Documentation/psp/phases.md)**: full notes per phase (how things
   were done, quirks, memory measurements, how to test each milestone).
-- **[Documentation/psp/progress-log.md](Documentation/psp/progress-log.md)**: chronological log of
-  experiments and measurements (what was tried, what worked, what didn't). Grep it for a topic
-  before retrying an idea; append new entries at its end.
+- **[Documentation/psp/dead-ends.md](Documentation/psp/dead-ends.md)**: what was tried and rejected,
+  and hardware pitfalls. Check it before retrying an idea. Measurements of work that landed are in
+  its commit messages (the old chronological progress log is in git history).
 
 Status legend: `[ ]` todo, `[~]` in progress, `[x]` done. Each phase ends with a milestone that must be
 verified **on the PSP**, not just compiled.
@@ -45,7 +45,7 @@ Frame budget at 60 fps (16.7 ms) for the ceiling scene, roughly:
 | Effects, temp entities, sprites, decals | <= 2 ms | ~3-9 ms in a firefight |
 | Slack | ~2 ms | |
 
-**What the numbers say so far** (details in the progress log):
+**What the numbers say so far** (details in the commit messages):
 - Per-model cost is mostly **fixed overhead and bone work, not geometry**: `shell.mdl` is 20
   triangles and 2 bones and still costs ~200 us; a 790 triangle, 30 bone grunt ~550 us.
   Decimating meshes alone won't get there. `scripts/psp/mdlstat.py` prints bones, triangles and
@@ -72,13 +72,13 @@ Frame budget at 60 fps (16.7 ms) for the ceiling scene, roughly:
       lighting (one draw per batch) was in: dropped again.
 - [x] Reduced skeletons and decimated meshes: levels of detail made from the models at run time
       (`r_studio_lod`), poses kept for a few frames when the ME has too much to do. A cache of decoded
-      keyframes was tried twice and saves almost nothing (see the progress log).
+      keyframes was tried twice and saves almost nothing (see dead-ends.md).
 - [ ] Levels of detail ready when a game starts: they're made again after every map load, ~50 ms of
       frames per submodel, so with 16 players they take ~50 s and the fight runs at 45-50 fps until
       then, 60-63 after (2026-11-25). Options: make them on the idle ME, or a file of them made on the PC
       (same code) plus the run-time path for unknown models.
 - [x] Sounds load in the background, decals with the map: no frames over ~35 ms in the blastcorpse1 fight.
-- [~] Map load time: `dis_hl` 56 -> 23 s from connect to in game (2026-11-26, see the progress log). Left:
+- [~] Map load time: `dis_hl` 56 -> 23 s from connect to in game (2026-11-26). Left:
       the sky's quantization (1.6 s), lightmap pages (~1 s), opens and reads of what's needed.
 - [x] Memory in the stress scene: 7 MB left (2026-11-24).
 - [x] Heap in pieces over long sessions (maps failing with 28 MB free): the heap is split at startup into an
@@ -90,7 +90,7 @@ Frame budget at 60 fps (16.7 ms) for the ceiling scene, roughly:
       60, 192 -1728 (~70), loading time. `io_hl` (26.8 MB) loads; online, every map change frees all models,
       sounds and menu pictures first, and a map that still doesn't fit is tried once more. Switchable lights switch (rebuilt into the
       prebuilt pages); animated styles stay frozen there.
-      The red tint was a stale GE CLUT in long runs of lightmap draws (CLOAD per draw now, see the progress log).
+      The red tint was a stale GE CLUT in long runs of lightmap draws (CLOAD per draw now).
 - [~] `dis_hl` played through (the user's HLTV replay, `tools/dbg/replay_test.sh`, 2026-11-26): the
       power-off (client library, unaligned stores of director messages) and the world going missing
       (on-demand polygons without memory) are fixed. **Open: enemies without memory**: the heap keeps
