@@ -339,26 +339,33 @@ static qboolean PM_PhysEntLinkBox( const physent_t *pe, vec3_t emins, vec3_t ema
 
 	if( pe->model )
 	{
-		// brush models: no bounds sent, nothing to cull by
-		if( VectorIsNull( pe->mins ) && VectorIsNull( pe->maxs ))
-			return false;
+		// brush models: the server's size is the model's bounds, take them from the model.
+		// The bounds sent can be garbage: delta.lst packs mins/maxs into 16 bits * 8 (+-4095),
+		// and a brush entity whose origin is far from its brushes has bounds past that
+		// (mario_puzzle_tr_hla: a platform at x -3500 with origin -17829, mins 14284)
+		const float *mins = pe->mins, *maxs = pe->maxs;
+
+		if( pe->model->type == mod_brush )
+		{
+			mins = pe->model->mins;
+			maxs = pe->model->maxs;
+		}
+		else if( VectorIsNull( mins ) && VectorIsNull( maxs ))
+			return false; // no bounds sent, nothing to cull by
 
 		if( !VectorIsNull( pe->angles ))
 		{
-			float r = 0.0f;
+			// any rotation stays inside the bounds' radius (the server's cube of the
+			// largest component is a little too small for the corners)
+			const float r = RadiusFromBounds( mins, maxs );
 
-			for( int j = 0; j < 3; j++ )
-			{
-				r = Q_max( r, fabsf( pe->mins[j] ));
-				r = Q_max( r, fabsf( pe->maxs[j] ));
-			}
 			VectorSet( emins, -r, -r, -r );
 			VectorSet( emaxs, r, r, r );
 		}
 		else
 		{
-			VectorCopy( pe->mins, emins );
-			VectorCopy( pe->maxs, emaxs );
+			VectorCopy( mins, emins );
+			VectorCopy( maxs, emaxs );
 		}
 
 		// the link box is one unit larger
