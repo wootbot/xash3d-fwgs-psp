@@ -200,6 +200,7 @@ static void PSP_WatchdogReportStall( void )
 		(uint)( info.runClocks.low / 1000 ), info.intrPreemptCount, info.threadPreemptCount, info.releaseCount );
 }
 
+static void PSP_CrashCheck( void );
 static int PSP_WatchdogThread( SceSize args, void *argp )
 {
 	int last = -1, still = 0, seconds = 0;
@@ -209,6 +210,7 @@ static int PSP_WatchdogThread( SceSize args, void *argp )
 	{
 		sceKernelDelayThread( 1000 * 1000 );
 		PSP_CheckMainStack();
+		PSP_CrashCheck(); // a crash caught by the exception handler: report it
 
 		// heartbeat, the last one tells when a hard freeze happened. On the
 		// stick only without the PC console, once a minute: each append
@@ -526,6 +528,292 @@ static void PSP_UnlockVRAM( void )
 	Q_snprintf( psp_vram_status, sizeof( psp_vram_status ),
 		"2 MB (ka.prx 0x%08x, sceGe_user 0x%08x, sceGe_driver 0x%08x, kernel call 0x%08x ret 0x%08x)",
 		mod, ret, func, code, (uint)args.ret1 );
+}
+
+/*
+==================
+crash handler
+
+An unhandled CPU exception freezes the whole PSP (the watchdog and network
+threads too), so a crash without PSPLink left nothing to go on. With -dbgcon
+this handler is the kernel's default exception handler (as PSPLink's is): it
+saves the registers of the first fault, skips the faulting instruction and
+returns, so the game limps on long enough for the watchdog thread to send a
+report (PSP_CrashCheck) to the Wi-Fi console. Later faults are only counted
+until the report is out, then the next one is caught. EPC offsets in a module
+go to psp-addr2line with the unstripped ELF.
+==================
+*/
+#define PSP_NID_REGISTER_DEFAULT_EXC_HANDLER	0x565C0B0E
+
+typedef struct
+{
+	volatile uint32_t	taken;		// 0
+	uint32_t		gpr[32];	// 4 + 4 * n
+	uint32_t		status;		// 132
+	uint32_t		badvaddr;	// 136
+	uint32_t		cause;		// 140
+	uint32_t		epc;		// 144
+	volatile uint32_t	skips;		// 148: faults skipped, the first one included
+	int			reports;
+} psp_crash_t;
+
+psp_crash_t psp_crash __attribute__(( aligned( 64 ))); // global: the handler below uses it
+void PSP_CrashHandler( void );
+
+// entered in kernel mode with v0 and v1 in COP0 control registers 4 and 5; the
+// two nops at the start are for the exception manager (as in pspsdk's handler).
+// Saves the registers only when the record is free (taken == 0).
+__asm__(
+"	.set push\n"
+"	.set noreorder\n"
+"	.set noat\n"
+"	.global PSP_CrashHandler\n"
+"	.ent PSP_CrashHandler\n"
+"PSP_CrashHandler:\n"
+"	nop\n"
+"	nop\n"
+"	lui	$v0, %hi(psp_crash)\n"
+"	addiu	$v0, $v0, %lo(psp_crash)\n"
+"	lw	$v1, 0($v0)\n"
+"	bnez	$v1, 1f\n"
+"	nop\n"
+"	li	$v1, 1\n"
+"	sw	$v1, 0($v0)\n"
+"	sw	$zero, 4($v0)\n"
+"	sw	$at, 8($v0)\n"
+"	cfc0	$v1, $4\n"
+"	sw	$v1, 12($v0)\n"
+"	cfc0	$v1, $5\n"
+"	sw	$v1, 16($v0)\n"
+"	sw	$a0, 20($v0)\n"
+"	sw	$a1, 24($v0)\n"
+"	sw	$a2, 28($v0)\n"
+"	sw	$a3, 32($v0)\n"
+"	sw	$t0, 36($v0)\n"
+"	sw	$t1, 40($v0)\n"
+"	sw	$t2, 44($v0)\n"
+"	sw	$t3, 48($v0)\n"
+"	sw	$t4, 52($v0)\n"
+"	sw	$t5, 56($v0)\n"
+"	sw	$t6, 60($v0)\n"
+"	sw	$t7, 64($v0)\n"
+"	sw	$s0, 68($v0)\n"
+"	sw	$s1, 72($v0)\n"
+"	sw	$s2, 76($v0)\n"
+"	sw	$s3, 80($v0)\n"
+"	sw	$s4, 84($v0)\n"
+"	sw	$s5, 88($v0)\n"
+"	sw	$s6, 92($v0)\n"
+"	sw	$s7, 96($v0)\n"
+"	sw	$t8, 100($v0)\n"
+"	sw	$t9, 104($v0)\n"
+"	sw	$k0, 108($v0)\n"
+"	sw	$k1, 112($v0)\n"
+"	sw	$gp, 116($v0)\n"
+"	sw	$sp, 120($v0)\n"
+"	sw	$fp, 124($v0)\n"
+"	sw	$ra, 128($v0)\n"
+"	mfc0	$v1, $12\n"
+"	sw	$v1, 132($v0)\n"
+"	mfc0	$v1, $8\n"
+"	sw	$v1, 136($v0)\n"
+"	mfc0	$v1, $13\n"
+"	sw	$v1, 140($v0)\n"
+"	mfc0	$v1, $14\n"
+"	sw	$v1, 144($v0)\n"
+"1:\n"
+// skip the faulting instruction, or the branch and its delay slot (Cause.BD)
+"	mfc0	$v1, $13\n"
+"	bltz	$v1, 2f\n"
+"	mfc0	$v1, $14\n"
+"	b	3f\n"
+"	addiu	$v1, $v1, 4\n"
+"2:\n"
+"	addiu	$v1, $v1, 8\n"
+"3:\n"
+"	mtc0	$v1, $14\n"
+"	lw	$v1, 148($v0)\n"
+"	addiu	$v1, $v1, 1\n"
+"	sw	$v1, 148($v0)\n"
+"	cfc0	$v0, $4\n"
+"	cfc0	$v1, $5\n"
+"	nop\n"
+"	nop\n"
+"	eret\n"
+"	nop\n"
+"	.end PSP_CrashHandler\n"
+"	.set pop\n"
+);
+
+static void PSP_CrashInstall( void )
+{
+	psp_kcall_args_t args = { 0 };
+	unsigned int func = sctrlHENFindFunction( "sceExceptionManager", "ExceptionManagerForKernel", PSP_NID_REGISTER_DEFAULT_EXC_HANDLER );
+	int code;
+
+	if( func < 0x88000000 || func >= 0x8C000000 )
+	{
+		Con_Printf( "crash handler: sceKernelRegisterDefaultExceptionHandler not found (0x%08x)\n", func );
+		return;
+	}
+
+	args.arg[0] = (uint32_t)PSP_CrashHandler | 0x80000000; // its kernel segment address, as pspDebugInstallErrorHandler does
+	code = kuKernelCall( (void *)func, &args );
+	if( code < 0 || (int)args.ret1 < 0 )
+		Con_Printf( "crash handler: not installed, kernel call 0x%08x ret 0x%08x\n", code, (uint)args.ret1 );
+	else Con_Reportf( "crash handler installed\n" );
+}
+
+// the module a code address is in, as name+offset for psp-addr2line
+static qboolean PSP_CrashWhere( uint32_t addr, char *out, size_t size )
+{
+	SceUID ids[64];
+	int count = 0;
+
+	if( sceKernelGetModuleIdList( ids, sizeof( ids ), &count ) < 0 )
+		return false;
+
+	for( int i = 0; i < count && i < 64; i++ )
+	{
+		SceKernelModuleInfo info;
+
+		memset( &info, 0, sizeof( info ));
+		info.size = sizeof( info );
+		if( sceKernelQueryModuleInfo( ids[i], &info ) < 0 )
+			continue;
+
+		if( addr >= info.text_addr && addr < info.text_addr + info.text_size )
+		{
+			Q_snprintf( out, size, "%s+0x%x", info.name, (uint)( addr - info.text_addr ));
+			return true;
+		}
+	}
+
+	return false;
+}
+
+static void PSP_CrashTest_f( void )
+{
+	PSP_DbgConSendNow( "crash test: writing to address 4\n" );
+	*(volatile int *)4 = 0;
+	Con_Printf( "crash test: survived\n" );
+}
+
+static void PSP_CrashStatus_f( void )
+{
+	Con_Printf( "crash handler: %u faults skipped, %d reported, last reported epc 0x%08x\n", (uint)psp_crash.skips, psp_crash.reports, (uint)psp_crash.epc );
+}
+
+static void PSP_Threads_f( void )
+{
+	SceUID ids[64];
+	int count = 0;
+
+	if( sceKernelGetThreadmanIdList( SCE_KERNEL_TMID_Thread, ids, 64, &count ) < 0 )
+		return;
+
+	for( int i = 0; i < count && i < 64; i++ )
+	{
+		SceKernelThreadInfo info;
+		uint32_t p, end;
+
+		memset( &info, 0, sizeof( info ));
+		info.size = sizeof( info );
+		if( sceKernelReferThreadStatus( ids[i], &info ) < 0 )
+			continue;
+
+		p = (uint32_t)info.stack;
+		end = p + info.stackSize;
+		if( p < 0x08800000 || end > 0x0C000000 )
+		{
+			Con_Printf( "thread %-28s prio 0x%02x stack %6d at 0x%08x\n", info.name, info.currentPriority, info.stackSize, (uint)p );
+			continue;
+		}
+
+		while( p < end && *(volatile uint32_t *)p == 0xffffffff )
+			p += 4;
+		Con_Printf( "thread %-28s prio 0x%02x stack %6d used %6d at 0x%08x\n", info.name, info.currentPriority, info.stackSize, (int)( end - p ), (uint)info.stack );
+	}
+}
+
+static void PSP_CrashCheck( void )
+{
+	static const char *names[32] = { "zr", "at", "v0", "v1", "a0", "a1", "a2", "a3", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7",
+		"s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "t8", "t9", "k0", "k1", "gp", "sp", "fp", "ra" };
+	char where[64], line[256];
+	SceKernelThreadInfo info;
+	uint32_t sp;
+	int len = 0;
+
+	if( !psp_crash.taken || psp_crash.reports >= 4 ) // a fault in a loop: the first few
+		return;
+	psp_crash.reports++;
+
+	// the crashed thread: the one whose stack has the saved sp
+	memset( &info, 0, sizeof( info ));
+	{
+		SceUID ids[64];
+		int count = 0;
+
+		sceKernelGetThreadmanIdList( SCE_KERNEL_TMID_Thread, ids, 64, &count );
+		for( int i = 0; i < count && i < 64; i++ )
+		{
+			SceKernelThreadInfo ti;
+
+			memset( &ti, 0, sizeof( ti ));
+			ti.size = sizeof( ti );
+			if( sceKernelReferThreadStatus( ids[i], &ti ) < 0 )
+				continue;
+			if( psp_crash.gpr[29] >= (uint32_t)ti.stack && psp_crash.gpr[29] < (uint32_t)ti.stack + ti.stackSize )
+			{
+				info = ti;
+				break;
+			}
+		}
+	}
+
+	PSP_WatchdogLog( false, "CRASH: thread \"%s\", cause 0x%08x (exc %u), badvaddr 0x%08x, status 0x%08x, %u faults skipped\n",
+		info.name, (uint)psp_crash.cause, (uint)(( psp_crash.cause >> 2 ) & 31 ),
+		(uint)psp_crash.badvaddr, (uint)psp_crash.status, (uint)psp_crash.skips );
+
+	if( !PSP_CrashWhere( psp_crash.epc, where, sizeof( where )))
+		Q_strncpy( where, "?", sizeof( where ));
+	PSP_WatchdogLog( false, "CRASH: epc 0x%08x %s\n", (uint)psp_crash.epc, where );
+	if( !PSP_CrashWhere( psp_crash.gpr[31], where, sizeof( where )))
+		Q_strncpy( where, "?", sizeof( where ));
+	PSP_WatchdogLog( false, "CRASH: ra 0x%08x %s\n", (uint)psp_crash.gpr[31], where );
+
+	for( int i = 0; i < 32; i++ )
+	{
+		len += Q_snprintf( line + len, sizeof( line ) - len, "%s %08x ", names[i], (uint)psp_crash.gpr[i] );
+		if( i % 8 == 7 )
+		{
+			PSP_WatchdogLog( false, "CRASH: %s\n", line );
+			len = 0;
+		}
+	}
+
+	// poor man's backtrace: the code addresses on the crashed thread's stack
+	sp = psp_crash.gpr[29];
+	if( sp >= 0x08800000 && sp < 0x0C000000 && !( sp & 3 ))
+	{
+		int found = 0;
+
+		for( uint32_t p = sp; p < sp + 4096 && p < 0x0C000000 && found < 24; p += 4 )
+		{
+			uint32_t v = *(volatile uint32_t *)p;
+
+			if( v < 0x08800000 || v >= 0x0C000000 || ( v & 3 ))
+				continue;
+			if( !PSP_CrashWhere( v, where, sizeof( where )))
+				continue;
+			PSP_WatchdogLog( false, "CRASH: stack +0x%03x 0x%08x %s\n", (uint)( p - sp ), (uint)v, where );
+			found++;
+		}
+	}
+	PSP_WatchdogLog( false, "CRASH: end of report\n" );
+	psp_crash.taken = 0; // catch the next one
 }
 
 
@@ -879,6 +1167,9 @@ static void PSP_HeapMap_f( void )
 void PSP_RegisterCommands( void )
 {
 	Cmd_AddCommand( "psp_meminfo", PSP_PrintMemInfo, "print free heap and kernel memory" );
+	Cmd_AddCommand( "psp_crashtest", PSP_CrashTest_f, "write to address 4 in the main thread (tests the crash handler)" );
+	Cmd_AddCommand( "psp_crashstatus", PSP_CrashStatus_f, "faults the crash handler caught" );
+	Cmd_AddCommand( "psp_threads", PSP_Threads_f, "threads, their priority and stack use" );
 	PSP_HeapRegisterCommands();
 	Cmd_AddCommand( "psp_heapmap", PSP_HeapMap_f, "free and used heap blocks by size, a map of the heap; owners: who keeps the free ones apart" );
 	PSP_NetRegisterCommands();
@@ -897,6 +1188,9 @@ void PSP_Init( void )
 		freopen( "stdout.log", "w", stdout );
 
 	PSP_SetupCallbacks();
+	// reports crashes over the Wi-Fi console; before the game libraries load
+	if( Sys_CheckParm( "-dbgcon" ))
+		PSP_CrashInstall();
 
 	psp_heap_size = mallinfo().uordblks + PSP_LargestFreeBlock();
 

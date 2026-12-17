@@ -163,6 +163,19 @@ uses MSYS2's (otherwise configure hangs), and `psp-cfw-sdk` (kubridge, systemctr
     precision within hours).
   - `dbgcon.py cmd psp_restart` restarts the game, also when it's stuck (hang, error dialog waiting for
     X): the watchdog thread handles it then. Error dialogs are sent to the log too.
+  - **Crash reports**: with `-dbgcon` a CPU exception no longer freezes the PSP. The engine's
+    exception handler skips the faulting instruction and the watchdog sends `CRASH:` lines to the log
+    (thread, cause, `epc`/`ra` as module+offset, registers, code addresses on the stack). Map the
+    offsets with `psp-addr2line -f -C -i -e <elf> 0x<offset>`: `build-psp/xash.elf` for `Xash3D`, the
+    unstripped ELF of a game module for the others. The game runs on in a broken state: `psp_restart`
+    it after the report. `psp_crashstatus` counts the faults, `psp_crashtest` makes one.
+  - **Detect connects and spawns yourself** (the user only restarts the PSP after crashes): after a
+    deploy or restart, poll `build-psp/dbgcon.log` for the map load (e.g. "SevenKewp data is
+    up-to-date"), wait ~40 s with WATCHDOG frames advancing, then run the test (`cmd give ...`, rcon).
+    A crash shows as the log going silent (no WATCHDOG lines): only then ask the user to restart.
+  - **Take screenshots instead of asking the user what's on screen**: `bash tools/dbg/shot.sh <name>
+    <out.png>` runs `screenshot scrshots/<name>.tga` on the PSP and fetches it with `psp_catfile`
+    (`tools/dbg/fetch.sh`), then converts it to PNG. Both commands need an engine with `psp_catfile`.
   - The PC always sends first (keepalives), so the Windows firewall needs no rule.
   - The test server's RockTheVote plugin changes the map after 60 minutes without players, and
     `server.cfg` clears `rcon_password` on map changes, so rcon `changelevel` only works once:
@@ -174,7 +187,7 @@ uses MSYS2's (otherwise configure hangs), and `psp-cfw-sdk` (kubridge, systemctr
     The full command line, the HLDS folder and the PC's address are in `tools/dbg/README.md`
     (untracked, see Conventions).
   - Test scripts (ignored, in `tools/dbg/`): `deploy.sh` (disconnect, push `build-psp/EBOOT.PBP`,
-    wait until the game is back), `combat_test.sh` (restarts HLDS on `MAP`, default `blastcorpse1`,
+    wait until the game is back, reconnect to the test server; `CONNECT=` stays in the menu), `combat_test.sh` (restarts HLDS on `MAP`, default `blastcorpse1`,
     connects, walks forward into the fight trigger, prints PROF/SVCPROF lines; `FIRE=1` fires the
     MP5, `WALK`/`HOLD` seconds), `fire_test.sh` (c1a3a, MP5 fire), `idle_test.sh`,
     `verify_staged.sh` (builds the staged tree in the container before a commit),
