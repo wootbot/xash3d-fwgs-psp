@@ -374,6 +374,9 @@ draw hudsprite routine
 static void SPR_DrawGeneric( int frame, float x, float y, float width, float height, const wrect_t *prc )
 {
 	float	s1, s2, t1, t2;
+#if XASH_PSP
+	const qboolean framesize = width == -1 && height == -1;
+#endif
 
 	if( width == -1 && height == -1 )
 	{
@@ -398,6 +401,26 @@ static void SPR_DrawGeneric( int frame, float x, float y, float width, float hei
 		if( rc.right <= 0 || rc.right > width ) rc.right = width;
 		if( rc.bottom <= 0 || rc.bottom > height ) rc.bottom = height;
 
+#if XASH_PSP
+		// the renderer halved this frame (more than 256 wide or high): the rectangle from a
+		// texture of its own, at full resolution
+		if( framesize && ( REF_GET_PARM( PARM_TEX_WIDTH, texnum ) < width || REF_GET_PARM( PARM_TEX_HEIGHT, texnum ) < height ))
+		{
+			const int w = rc.right - rc.left, h = rc.bottom - rc.top;
+			int texw, texh;
+			const int crop = Mod_SpriteCropTexture( clgame.ds.pSprite, frame, rc.left, rc.top, w, h, &texw, &texh );
+
+			if( crop )
+			{
+				texnum = crop;
+				rc.left = rc.top = 0;
+				rc.right = w;
+				rc.bottom = h;
+				width = texw;
+				height = texh;
+			}
+		}
+#endif
 		s1 = rc.left;
 		t1 = rc.top;
 		s2 = rc.right;

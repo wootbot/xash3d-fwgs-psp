@@ -265,6 +265,149 @@ static const byte *Mod_SpriteLoadGroup( model_t *mod, const void *pin, mspritefr
 	return ptemp;
 }
 
+#if XASH_PSP
+/*
+================
+Mod_SpriteCropFromFile
+
+a frame's rectangle as a texture of its own, from the sprite file
+================
+*/
+static int Mod_SpriteCropFromFile( model_t *mod, const byte *buf, fs_offset_t size, int frame, int x, int y, int w, int h, const char *name )
+{
+	const dsprite_hl_t *pin = (const dsprite_hl_t *)buf;
+	const byte *end = buf + size;
+	const byte *p;
+	rgbdata_t *pal;
+	short numi;
+
+	if( size < (fs_offset_t)( sizeof( dsprite_hl_t ) + sizeof( short )) || pin->ident != IDSPRITEHEADER || pin->version != SPRITE_VERSION_HL )
+		return 0;
+
+	if( frame < 0 || frame >= pin->numframes )
+		return 0;
+
+	memcpy( &numi, buf + sizeof( dsprite_hl_t ), sizeof( numi ));
+	p = buf + sizeof( dsprite_hl_t ) + sizeof( short );
+	if( numi <= 0 || numi > 256 || p + numi * 3 > end )
+		return 0;
+
+	// the palette as Mod_SpriteLoadTextures installs it
+	switch( pin->texFormat )
+	{
+	case SPR_INDEXALPHA:
+		pal = FS_LoadImage( "#gradient.pal", p, numi * 3 );
+		break;
+	case SPR_ALPHTEST:
+		pal = FS_LoadImage( "#masked.pal", p, numi * 3 );
+		break;
+	default:
+		pal = FS_LoadImage( "#texgamma.pal", p, numi * 3 );
+		break;
+	}
+	FS_FreeImage( pal );
+	p += numi * 3;
+
+	// single frames only up to the one drawn
+	for( int i = 0; ; i++ )
+	{
+		dframetype_t type;
+		dspriteframe_t frm;
+
+		if( p + sizeof( type ) + sizeof( frm ) > end )
+			return 0;
+
+		memcpy( &type, p, sizeof( type ));
+		if( type.type != FRAME_SINGLE )
+			return 0;
+
+		memcpy( &frm, p + sizeof( type ), sizeof( frm ));
+		p += sizeof( type ) + sizeof( frm );
+
+		if( frm.width <= 0 || frm.height <= 0 || p + (size_t)frm.width * frm.height > end )
+			return 0;
+
+		if( i < frame )
+		{
+			p += (size_t)frm.width * frm.height;
+			continue;
+		}
+
+		if( x + w > frm.width || y + h > frm.height )
+			return -1; // not this sprite's fault
+
+		// a power of two, with what's around the rectangle in the frame: the renderer would
+		// resample it otherwise
+		int tw = 1, th = 1;
+		while( tw < w ) tw <<= 1;
+		while( th < h ) th <<= 1;
+
+		byte *crop = Mem_Calloc( host.mempool, sizeof( dspriteframe_t ) + tw * th );
+		dspriteframe_t out = { { -tw / 2, th / 2 }, tw, th };
+		const int cw = Q_min( tw, frm.width - x ), ch = Q_min( th, frm.height - y );
+		int tex;
+
+		memcpy( crop, &out, sizeof( out ));
+		for( int row = 0; row < ch; row++ )
+			memcpy( crop + sizeof( out ) + row * tw, p + ( y + row ) * frm.width + x, cw );
+
+		tex = ref.dllFuncs.GL_LoadTexture( name, crop, sizeof( out ) + tw * th, mod->numtexinfo );
+		Mem_Free( crop );
+		return tex;
+	}
+}
+
+/*
+================
+Mod_SpriteCropTexture
+
+the PSP renderer halves textures bigger than 256 (the 512x512 HUD sheets of custom
+weapons): the rectangles the HUD draws from them are cut out of the file at full
+resolution once, textures of their own named after the rectangle
+================
+*/
+int Mod_SpriteCropTexture( model_t *mod, int frame, int x, int y, int w, int h, int *texw, int *texh )
+{
+	static const model_t *failed[8];
+	static int numfailed;
+	char name[MAX_QPATH * 2];
+	byte *buf;
+	fs_offset_t size;
+	int tex;
+
+	// hud.txt entries of no size (aomdc's flashlight) draw nothing anyway
+	if( x < 0 || y < 0 || w <= 0 || h <= 0 )
+		return 0;
+
+	Q_snprintf( name, sizeof( name ), "#HUD/%s(crop%i:%i,%i,%i,%i).spr", mod->name, frame, x, y, w, h );
+	*texw = 1;
+	*texh = 1;
+	while( *texw < w ) *texw <<= 1;
+	while( *texh < h ) *texh <<= 1;
+
+	if(( tex = ref.dllFuncs.GL_FindTexture( name )))
+		return tex;
+
+	for( int i = 0; i < Q_min( numfailed, (int)ARRAYSIZE( failed )); i++ )
+	{
+		if( failed[i] == mod )
+			return 0;
+	}
+
+	tex = 0;
+	if(( buf = FS_LoadFile( mod->name, &size, false )))
+	{
+		tex = Mod_SpriteCropFromFile( mod, buf, size, frame, x, y, w, h, name );
+		Mem_Free( buf );
+	}
+
+	// a file it can't read or cut from: no more tries
+	if( !tex )
+		failed[numfailed++ % ARRAYSIZE( failed )] = mod;
+	return Q_max( tex, 0 );
+}
+#endif
+
 void Mod_SpriteLoadTextures( model_t *mod, const void *buffer )
 {
 	const dsprite_t *pin = buffer;
