@@ -2871,9 +2871,13 @@ void R_TextureList_f( void )
 	gEngfuncs.Con_Printf( "\n" );
 	gEngfuncs.Con_Printf( " -id- -w- -h- -size- -fmt- -s- -wrap- -name--------\n" );
 
+	// texturelist <part of the name>: only those (the whole list is too long for the debug console)
+	const char *filter = gEngfuncs.Cmd_Argc() > 1 ? gEngfuncs.Cmd_Argv( 1 ) : NULL;
+
 	for( i = texCount = 0, image = gl_textures; i < gl_numTextures; i++, image++ )
 	{
 		if( !image->dstTexture ) continue;
+		if( filter && !Q_stristr( image->name, filter )) continue;
 
 		if( image->dstPalette && !GL_SHARED_PALETTE( image->dstPalette ) )
 		{
