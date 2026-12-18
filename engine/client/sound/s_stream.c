@@ -216,6 +216,26 @@ qboolean S_StreamGetCurrentState( char *currentTrack, size_t currentTrackSize, c
 S_StreamBackgroundTrack
 =================
 */
+#if XASH_PSP
+/*
+=================
+S_StreamBackgroundPrefetch
+
+the start of the client frame: the next mp3 frame to the Media Engine
+=================
+*/
+void S_StreamBackgroundPrefetch( void )
+{
+	if( !snd.initialized || !s_bgTrack.stream || snd.streaming || s_bgTrack.stream->type != WF_MPGDATA )
+		return;
+
+	if( !s_musicvolume.value || cl.paused || snd.stream_paused )
+		return;
+
+	Stream_PrefetchMPG( s_bgTrack.stream );
+}
+#endif
+
 void S_StreamBackgroundTrack( void )
 {
 	byte	raw[MAX_RAW_SAMPLES];
@@ -274,7 +294,17 @@ void S_StreamBackgroundTrack( void )
 		}
 
 		// read
+#if XASH_PSP
+		// enough queued: only what the Media Engine decoded (Stream_ReadMPG)
+		s_bgTrack.stream->nowait = (int)( ch->s_rawend - snd.soundtime ) > SOUND_DMA_SPEED / 6;
+		const int wanted = fileBytes;
+#endif
 		int r = FS_ReadStream( s_bgTrack.stream, fileBytes, raw );
+
+#if XASH_PSP
+		if( r < 0 )
+			break; // the ME isn't done
+#endif
 
 		if( r < fileBytes )
 		{
@@ -287,6 +317,10 @@ void S_StreamBackgroundTrack( void )
 			// add to raw buffer
 			int music_vol = (int)(255.0f * S_GetMusicVolume());
 			S_RawEntSamples( S_RAW_SOUND_BACKGROUNDTRACK, fileSamples, info->rate, info->width, info->channels, raw, music_vol, ATTN_NONE );
+#if XASH_PSP
+			if( r < wanted )
+				break; // the rest later, from the ME
+#endif
 		}
 		else
 		{

@@ -269,8 +269,15 @@ static mpg123_handle *create_decoder( int *error )
 	if( ret != MPG123_OK && error )
 		*error = 1;
 
+#if XASH_PSP
+	// it grows by one entry: a realloc and a copy of all of it every frame (~1.5 ms a frame
+	// 2 minutes into a track, 90 KB for 5 minutes). 1000 entries: the step doubles when
+	// it's full, seeks decode forward from the entry before, as exact
+	ret = mpg123_param2( mh, MPG123_INDEX_SIZE, 1000, 0.0 );
+#else
 	// let the seek index auto-grow and contain an entry for every frame
 	ret = mpg123_param2( mh, MPG123_INDEX_SIZE, -1, 0.0 );
+#endif
 	if( ret != MPG123_OK && error )
 		*error = 1;
 
@@ -309,12 +316,22 @@ static int feed_mpeg_stream( mpg123_handle *mh, const byte *data, long bufsize, 
 	}
 }
 
-static int open_mpeg_stream( mpg123_handle *mh, file_t *file, wavinfo_t *sc )
+#if XASH_PSP
+static int MPG_ReadPSP( void *handle, void *buf, size_t count, size_t *got );
+static int64_t MPG_SeekPSP( void *handle, int64_t offset, int whence );
+#endif
+
+// PSP: file is an mpg_reader_t
+static int open_mpeg_stream( mpg123_handle *mh, void *file, wavinfo_t *sc )
 {
 	if( !mh || !sc )
 		return 0;
 
+#if XASH_PSP
+	if( mpg123_reader64( mh, MPG_ReadPSP, MPG_SeekPSP, NULL ) != MPG123_OK )
+#else
 	if( mpg123_reader64( mh, MPG_Read, MPG_Seek, NULL ) != MPG123_OK )
+#endif
 		return 0;
 
 	if( mpg123_open_handle64( mh, file ) != MPG123_OK )
@@ -455,6 +472,452 @@ qboolean Sound_LoadMPG( const char *name, const byte *buffer, fs_offset_t filesi
 Stream_OpenMPG
 =================
 */
+#if XASH_PSP
+#include <malloc.h>
+#include <pspthreadman.h>
+#include "platform/platform.h"
+
+/*
+=================================================================
+
+the music on the Media Engine
+
+A 44.1 kHz stereo track cost the main CPU ~4 ms a frame of 1152 samples, 15% of
+it (coldburn_hl: 5 ms of a 33 ms frame). This CPU reads and parses the next
+frame (mpg123_framebyframe_next: the file, the headers, the frame index), the
+ME decodes it (mpg123_framebyframe_decode64: no calls into the system, no
+allocations) while the client runs: Stream_PrefetchMPG posts it at the start of
+the client frame and after each read, and takes the samples of the last one when
+the ME is done, Stream_ReadMPG takes them from there. Two ME frames a client
+frame: the client reads the track once a frame, and a 22050 Hz frame is only
+576 samples. With little queued (stream->nowait false) a frame is decoded here,
+one a call.
+
+The ME writes mpg123's memory while this CPU runs on: mpg123 allocates through
+PSP_MpgMalloc and friends (3rdparty/mpg123/wscript), in cache lines of their
+own, and this CPU doesn't touch it while a job runs (mpg_async_t.pending)
+
+=================================================================
+*/
+#define MPG_LINE		64
+#define MPG_FRAME_BYTES	( 1152 * 2 * 2 )	// a layer III frame, 16 bit stereo
+
+void *PSP_MpgMalloc( size_t size );
+void *PSP_MpgCalloc( size_t n, size_t size );
+void *PSP_MpgRealloc( void *p, size_t size );
+void PSP_MpgFree( void *p );
+
+void *PSP_MpgMalloc( size_t size )
+{
+	byte *p = memalign( MPG_LINE, MPG_LINE + (( size + MPG_LINE - 1 ) & ~( MPG_LINE - 1 )));
+
+	if( !p )
+		return NULL;
+
+	*(size_t *)p = size; // the line in front: the size, for realloc
+	return p + MPG_LINE;
+}
+
+void PSP_MpgFree( void *p )
+{
+	if( p )
+		free( (byte *)p - MPG_LINE );
+}
+
+void *PSP_MpgCalloc( size_t n, size_t size )
+{
+	if( size && n > SIZE_MAX / size )
+		return NULL;
+
+	void *p = PSP_MpgMalloc( n * size );
+
+	if( p )
+		memset( p, 0, n * size );
+	return p;
+}
+
+void *PSP_MpgRealloc( void *p, size_t size )
+{
+	if( !p )
+		return PSP_MpgMalloc( size );
+
+	if( !size )
+	{
+		PSP_MpgFree( p );
+		return NULL;
+	}
+
+	const size_t old = *(size_t *)((byte *)p - MPG_LINE );
+	void *n = PSP_MpgMalloc( size );
+
+	if( !n )
+		return NULL;
+
+	memcpy( n, p, Q_min( old, size ));
+	PSP_MpgFree( p );
+	return n;
+}
+
+typedef struct
+{
+	mpg123_handle	*mh;
+	unsigned char	*audio;	// the ME: the samples, in mh's buffer
+	size_t		bytes;
+	int		ret;
+	byte		pad[MPG_LINE - 16];
+} mpg_job_t; // the ME writes it: a cache line of its own (PSP_MpgMalloc)
+
+/*
+the file read ahead in the background (PSP_AIO_MUSIC): a read on the memory stick
+blocks for ~5 ms, FS_Read's 2 KB every 5 frames cost 1.2 ms of each game frame
+*/
+#define MPG_CHUNK		( 16 * 1024 )	// ~1 s at 128 kbit/s
+
+typedef struct
+{
+	file_t		*file;	// until the slot is open, and if the reads fail
+	int		filepos;	// file's
+	int		pos;	// mpg123's
+	int		size;
+	byte		*chunk[2];	// PSP_MpgMalloc: the AIO thread writes them
+	int		ofs[2], len[2];	// what they hold, len 0 nothing
+	int		reading;	// the chunk the AIO thread reads into, -1 none
+	int		want;	// its length
+	int		aio;	// 0 FS_Read, 1 the slot opens, 2 it's open
+} mpg_reader_t;
+
+// a chunk that has pos in it, or -1
+static int Stream_MpgChunk( const mpg_reader_t *r, int pos )
+{
+	for( int i = 0; i < 2; i++ )
+	{
+		if( i != r->reading && r->len[i] && pos >= r->ofs[i] && pos < r->ofs[i] + r->len[i] )
+			return i;
+	}
+	return -1;
+}
+
+// what the AIO thread did; its next read: the chunk pos is in, then the one after it
+static void Stream_MpgReadAhead( mpg_reader_t *r )
+{
+	if( !r->aio )
+		return;
+
+	const int state = PSP_AioState( PSP_AIO_MUSIC );
+
+	if( state == PSP_AIO_OPENING || state == PSP_AIO_READING )
+		return;
+
+	if( state != PSP_AIO_OPEN )
+	{
+		// it failed and closed the file: FS_Read from now on
+		PSP_AioReset( PSP_AIO_MUSIC );
+		if( r->reading >= 0 )
+			r->len[r->reading] = 0;
+		r->reading = -1;
+		r->aio = 0;
+		return;
+	}
+
+	if( r->aio == 1 )
+	{
+		r->aio = 2;
+		r->size = PSP_AioSize( PSP_AIO_MUSIC );
+	}
+
+	if( r->reading >= 0 )
+	{
+		r->len[r->reading] = r->want;
+		r->reading = -1;
+	}
+
+	int ofs = r->pos - r->pos % MPG_CHUNK;
+
+	if( Stream_MpgChunk( r, ofs ) >= 0 )
+		ofs += MPG_CHUNK;
+
+	if( ofs >= r->size || Stream_MpgChunk( r, ofs ) >= 0 )
+		return;
+
+	// into the one pos isn't in
+	const int i = Stream_MpgChunk( r, r->pos ) == 0 ? 1 : 0;
+
+	r->ofs[i] = ofs;
+	r->len[i] = 0;
+	r->want = Q_min( MPG_CHUNK, r->size - ofs );
+	r->reading = i;
+	PSP_AioReadPart( PSP_AIO_MUSIC, r->chunk[i], ofs, r->want );
+}
+
+static int MPG_ReadPSP( void *handle, void *buf, size_t count, size_t *got )
+{
+	mpg_reader_t *r = handle;
+	size_t done = 0;
+
+	while( done < count )
+	{
+		Stream_MpgReadAhead( r );
+
+		const int i = Stream_MpgChunk( r, r->pos );
+
+		if( i >= 0 )
+		{
+			const size_t n = Q_min( count - done, (size_t)( r->ofs[i] + r->len[i] - r->pos ));
+
+			memcpy( (byte *)buf + done, r->chunk[i] + ( r->pos - r->ofs[i] ), n );
+			r->pos += n;
+			done += n;
+			continue;
+		}
+
+		// being read: the start, after a seek, or it fell behind
+		if( r->reading >= 0 && r->pos >= r->ofs[r->reading] && r->pos < r->ofs[r->reading] + r->want )
+		{
+			while( PSP_AioState( PSP_AIO_MUSIC ) == PSP_AIO_READING )
+				sceKernelDelayThread( 200 );
+			continue;
+		}
+
+		if( r->aio == 2 && r->pos >= r->size )
+			break;
+
+		// the slot opens, or no reads ahead
+		if( r->filepos != r->pos )
+		{
+			if( MPG_Seek( r->file, r->pos, SEEK_SET ) != r->pos )
+				return -1;
+			r->filepos = r->pos;
+		}
+
+		size_t n;
+
+		if( MPG_Read( r->file, (byte *)buf + done, count - done, &n ) < 0 )
+			return -1;
+		if( !n )
+			break;
+
+		r->pos += n;
+		r->filepos += n;
+		done += n;
+	}
+
+	*got = done;
+	return 0;
+}
+
+static int64_t MPG_SeekPSP( void *handle, int64_t offset, int whence )
+{
+	mpg_reader_t *r = handle;
+	int64_t pos;
+
+	switch( whence )
+	{
+	case SEEK_SET: pos = offset; break;
+	case SEEK_CUR: pos = r->pos + offset; break;
+	case SEEK_END: pos = r->size + offset; break;
+	default: return -1;
+	}
+
+	if( pos < 0 || pos > INT_MAX )
+		return -1;
+
+	r->pos = pos;
+	return pos;
+}
+
+static void Stream_MpgReaderInit( mpg_reader_t *r, const char *filename, file_t *file )
+{
+	string diskpath;
+
+	r->file = file;
+	r->size = g_fsapi.FileLength( file );
+	r->reading = -1;
+
+	// a loose file, the slot free
+	if( PSP_AioState( PSP_AIO_MUSIC ) != PSP_AIO_IDLE || !g_fsapi.GetFullDiskPath( diskpath, sizeof( diskpath ), filename, false ))
+		return;
+
+	r->chunk[0] = PSP_MpgMalloc( MPG_CHUNK );
+	r->chunk[1] = PSP_MpgMalloc( MPG_CHUNK );
+
+	if( r->chunk[0] && r->chunk[1] && PSP_AioOpen( PSP_AIO_MUSIC, diskpath ))
+	{
+		r->aio = 1;
+		return;
+	}
+
+	PSP_MpgFree( r->chunk[0] );
+	PSP_MpgFree( r->chunk[1] );
+	r->chunk[0] = r->chunk[1] = NULL;
+}
+
+static void Stream_MpgReaderFree( mpg_reader_t *r )
+{
+	if( r->aio )
+		PSP_AioReset( PSP_AIO_MUSIC );
+	r->aio = 0;
+	PSP_MpgFree( r->chunk[0] );
+	PSP_MpgFree( r->chunk[1] );
+	r->chunk[0] = r->chunk[1] = NULL;
+}
+
+typedef struct
+{
+	mpg_reader_t	rd;
+	mpg_job_t		*job;
+	uint32_t		ticket;
+	qboolean		pending;	// posted, the samples not taken yet
+	qboolean		eof;	// or an error: no more frames
+	size_t		ofs, len;	// the samples taken, not read yet
+	byte		staging[MPG_FRAME_BYTES * 2];
+} mpg_async_t;
+
+static CVAR_DEFINE_AUTO( s_mp3me, "1", 0, "decode the music's mp3 frames on the Media Engine" );
+
+static void Stream_MpgJob( void *arg )
+{
+	mpg_job_t *job = arg;
+
+	job->ret = mpg123_framebyframe_decode64( job->mh, NULL, &job->audio, &job->bytes );
+}
+
+// the next frame read and parsed: false at the end, or on an error (mpg123_read's callers end the track too)
+static qboolean Stream_MpgNext( stream_t *stream, mpg_async_t *as )
+{
+	const int ret = mpg123_framebyframe_next( stream->ptr );
+
+	if( ret == MPG123_OK || ret == MPG123_NEW_FORMAT )
+		return true;
+
+	as->eof = true;
+	return false;
+}
+
+static void Stream_MpgTake( mpg_async_t *as, const unsigned char *audio, size_t bytes )
+{
+	if( as->ofs )
+	{
+		memmove( as->staging, as->staging + as->ofs, as->len );
+		as->ofs = 0;
+	}
+
+	bytes = Q_min( bytes, sizeof( as->staging ) - as->len );
+	memcpy( as->staging + as->len, audio, bytes );
+	as->len += bytes;
+}
+
+// before this CPU touches the handle; the room for the samples was there when it was posted
+static void Stream_MpgCollect( mpg_async_t *as )
+{
+	if( !as || !as->pending )
+		return;
+
+	PSP_MeWaitFor( as->ticket );
+	as->pending = false;
+
+	// the job's line and the samples come from RAM: this CPU dropped its cache when it posted (PSP_MeRun)
+	if( as->job->ret == MPG123_OK )
+		Stream_MpgTake( as, as->job->audio, as->job->bytes );
+	else as->eof = true;
+}
+
+/*
+=================
+Stream_PrefetchMPG
+
+the next frame to the Media Engine
+=================
+*/
+void Stream_PrefetchMPG( stream_t *stream )
+{
+	mpg_async_t *as = stream ? stream->async : NULL;
+
+	if( !as || as->eof || !s_mp3me.value )
+		return;
+
+	// a frame the ME is done with: its samples into the staging buffer, the next one posted
+	if( as->pending )
+	{
+		if( !PSP_MeDone( as->ticket ) || as->len > sizeof( as->staging ) - MPG_FRAME_BYTES )
+			return;
+		Stream_MpgCollect( as );
+		if( as->pending || as->eof )
+			return;
+	}
+
+	// room for its samples when they're taken
+	if( as->len > sizeof( as->staging ) - MPG_FRAME_BYTES )
+		return;
+
+	if( !PSP_MeStart( ))
+		return;
+	if( !Stream_MpgNext( stream, as ))
+		return;
+
+	as->job->mh = stream->ptr;
+	as->ticket = PSP_MeRun( Stream_MpgJob, as->job );
+	as->pending = true;
+}
+
+static int Stream_ReadMPGAsync( stream_t *stream, mpg_async_t *as, int needBytes, byte *buffer )
+{
+	qboolean decoded = false;
+	int written = 0;
+
+	while( written < needBytes )
+	{
+		if( as->len )
+		{
+			const size_t n = Q_min( as->len, (size_t)( needBytes - written ));
+
+			memcpy( buffer + written, as->staging + as->ofs, n );
+			written += n;
+			as->ofs += n;
+			as->len -= n;
+			if( !as->len )
+				as->ofs = 0;
+			continue;
+		}
+
+		if( as->pending )
+		{
+			// plenty queued: no waiting for the ME
+			if( stream->nowait && !PSP_MeDone( as->ticket ))
+				break;
+
+			Stream_MpgCollect( as );
+			continue;
+		}
+
+		// one frame a call here, the next ones come from the ME
+		if( as->eof || decoded || ( stream->nowait && s_mp3me.value ))
+			break;
+
+		decoded = true;
+		if( Stream_MpgNext( stream, as ))
+		{
+			unsigned char *audio;
+			size_t bytes;
+
+			if( mpg123_framebyframe_decode64( stream->ptr, NULL, &audio, &bytes ) == MPG123_OK )
+				Stream_MpgTake( as, audio, bytes );
+			else as->eof = true;
+		}
+	}
+
+	// the next frame to the ME now, not at the start of the next client frame: with
+	// one ME frame a client frame (576 samples at 22050 Hz) the queue ran down below
+	// 44 fps and this CPU decoded the rest (~2 ms a client frame at 24 fps)
+	Stream_PrefetchMPG( stream );
+
+	// not the end yet
+	if( !written && ( !as->eof || as->pending || as->len ))
+		return -1;
+
+	return written;
+}
+#endif // XASH_PSP
+
 stream_t *Stream_OpenMPG( const char *filename )
 {
 	stream_t	*stream;
@@ -482,6 +945,27 @@ stream_t *Stream_OpenMPG( const char *filename )
 
 	if( ret ) Con_DPrintf( S_ERROR "%s\n", get_error( mpeg ));
 
+#if XASH_PSP
+	mpg_async_t *as = Mem_Calloc( host.soundpool, sizeof( *as ));
+
+	Stream_MpgReaderInit( &as->rd, filename, file );
+	as->job = PSP_MpgMalloc( sizeof( *as->job ));
+
+	// trying to open stream and read header
+	if( !as->job || !open_mpeg_stream( mpeg, &as->rd, &sc ))
+	{
+		Con_DPrintf( S_ERROR "%s: failed to load (%s): %s\n", __func__, filename, get_error( mpeg ));
+		close_decoder( mpeg );
+		Stream_MpgReaderFree( &as->rd );
+		PSP_MpgFree( as->job );
+		Mem_Free( as );
+		Mem_Free( stream );
+		FS_Close( file );
+
+		return NULL;
+	}
+	stream->async = as;
+#else
 	// trying to open stream and read header
 	if( !open_mpeg_stream( mpeg, file, &sc ))
 	{
@@ -492,6 +976,7 @@ stream_t *Stream_OpenMPG( const char *filename )
 
 		return NULL;
 	}
+#endif
 
 	stream->buffsize = 0; // how many samples left from previous frame
 	stream->channels = sc.channels;
@@ -499,6 +984,16 @@ stream_t *Stream_OpenMPG( const char *filename )
 	stream->width = 2;	// always 16 bit
 	stream->ptr = mpeg;
 	stream->type = WF_MPGDATA;
+
+#if XASH_PSP
+	static qboolean registered;
+
+	if( !registered )
+	{
+		Cvar_RegisterVariable( &s_mp3me );
+		registered = true;
+	}
+#endif
 
 	return stream;
 }
@@ -515,6 +1010,11 @@ int Stream_ReadMPG( stream_t *stream, int needBytes, void *buffer )
 	// buffer handling
 	int	bytesWritten = 0;
 	mpg123_handle *mpg = stream->ptr;
+
+#if XASH_PSP
+	if( stream->async )
+		return Stream_ReadMPGAsync( stream, stream->async, needBytes, buffer );
+#endif
 
 	while( 1 )
 	{
@@ -558,6 +1058,16 @@ assume stream is valid
 */
 int Stream_SetPosMPG( stream_t *stream, int newpos )
 {
+#if XASH_PSP
+	mpg_async_t *as = stream->async;
+
+	Stream_MpgCollect( as );
+	if( as )
+	{
+		as->ofs = as->len = 0;
+		as->eof = false;
+	}
+#endif
 	if( set_stream_pos( stream->ptr, newpos ) != -1 )
 	{
 		// flush any previous data
@@ -578,6 +1088,9 @@ assume stream is valid
 */
 int Stream_GetPosMPG( stream_t *stream )
 {
+#if XASH_PSP
+	Stream_MpgCollect( stream->async );
+#endif
 	return get_stream_pos( stream->ptr );
 }
 
@@ -590,11 +1103,26 @@ assume stream is valid
 */
 void Stream_FreeMPG( stream_t *stream )
 {
+#if XASH_PSP
+	mpg_async_t *as = stream->async;
+
+	Stream_MpgCollect( as );
+#endif
 	if( stream->ptr )
 	{
 		close_decoder( stream->ptr );
 		stream->ptr = NULL;
 	}
+
+#if XASH_PSP
+	if( as )
+	{
+		Stream_MpgReaderFree( &as->rd );
+		PSP_MpgFree( as->job );
+		Mem_Free( as );
+		stream->async = NULL;
+	}
+#endif
 
 	if( stream->file )
 	{

@@ -107,10 +107,17 @@ def build(bld):
 		'stub.c',
 	]
 
+	defines = ['OPT_GENERIC', 'REAL_IS_FLOAT']
+
+	# the Media Engine writes mpg123's memory while the main CPU runs on (snd_mp3.c):
+	# its allocations get cache lines of their own
+	if bld.env.DEST_OS == 'psp':
+		defines += ['malloc=PSP_MpgMalloc', 'calloc=PSP_MpgCalloc', 'realloc=PSP_MpgRealloc', 'free=PSP_MpgFree']
+
 	# generic C decoder only, no assembly
 	bld.stlib(source = sources,
 		target = 'mpg123',
 		use = 'mpg123_config library_suffix_includes',
-		defines = 'OPT_GENERIC REAL_IS_FLOAT',
+		defines = defines,
 		includes = '. mpg123/src/include mpg123/src/libmpg123',
 		export_includes = 'mpg123/src/include')

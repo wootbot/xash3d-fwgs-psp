@@ -4034,6 +4034,11 @@ void Host_ClientFrame( void )
 	if( cls.key_dest == key_game && cls.state == ca_active && !Con_Visible() )
 		Platform_SetTimer( cl_maxframetime.value );
 
+#if XASH_PSP
+	// decoded while the client runs
+	S_StreamBackgroundPrefetch();
+#endif
+
 	// if running the server remotely, send intentions now after
 	// the incoming messages have been read
 	CL_STAGE( "send command" );

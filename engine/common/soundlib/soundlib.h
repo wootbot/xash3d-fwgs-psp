@@ -75,6 +75,10 @@ struct stream_s
 	char		temp[OUTBUF_SIZE]; // mpeg decoder stuff
 	size_t		pos;	// actual track position (or actual buffer remains)
 	int		buffsize;	// cached buffer size
+#if XASH_PSP
+	void		*async;	// Stream_ReadMPG: the frames the Media Engine decodes
+	qboolean		nowait;	// Stream_ReadMPG: -1 if the ME isn't done, no decoding here
+#endif
 };
 
 /*
@@ -133,6 +137,9 @@ int Stream_ReadMPG( stream_t *stream, int bytes, void *buffer );
 int Stream_SetPosMPG( stream_t *stream, int newpos );
 int Stream_GetPosMPG( stream_t *stream );
 void Stream_FreeMPG( stream_t *stream );
+#if XASH_PSP
+void Stream_PrefetchMPG( stream_t *stream );
+#endif
 stream_t *Stream_OpenOggVorbis( const char *filename );
 int Stream_ReadOggVorbis( stream_t *stream, int bytes, void *buffer );
 int Stream_SetPosOggVorbis( stream_t *stream, int newpos );

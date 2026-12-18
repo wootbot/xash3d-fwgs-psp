@@ -106,7 +106,7 @@ Frame budget at 60 fps (16.7 ms) for the ceiling scene, roughly:
       leaf marks and surface culling), decals.
 - [~] Media Engine (second CPU): sound mixing, studio bones, the world walk with its GE commands,
       static brush models, whole studio models with their light (translucent ones and props too),
-      players with their weapons, the culling and temp entities are ME jobs. The main CPU hardly waits
+      players with their weapons, the culling, temp entities and the music's mp3 frames are ME jobs. The main CPU hardly waits
       for the ME or the GE anymore (two display lists), fight1 66 -> 106 fps (2026-11-24). Left: the ME
       is idle until the packets are read and from the models on; packet entities, particles, sprites.
 - [~] GE time: ~8 ms of a fight1 frame (world ~4, models ~3.5; half fill, half vertices), and its

@@ -42,7 +42,7 @@ typedef struct
 	int		numimages, scratchsize;
 } psp_aio_t;
 
-static psp_aio_t aio_slots[PSP_AIO_SLOTS] = { { -1, -1 }, { -1, -1 }, { -1, -1 } };
+static psp_aio_t aio_slots[PSP_AIO_SLOTS] = { { -1, -1 }, { -1, -1 }, { -1, -1 }, { -1, -1 } };
 
 static qboolean PSP_AioReadAt( SceUID fd, int ofs, byte *buffer, int size )
 {

@@ -184,6 +184,9 @@ static inline void SND_CloseMouth( const channel_t *ch )
 // s_stream.c
 //
 void S_StreamBackgroundTrack( void );
+#if XASH_PSP
+void S_StreamBackgroundPrefetch( void );
+#endif
 void S_PrintBackgroundTrackState( void );
 void S_FadeOutBackgroundTrack( float seconds );
 void S_MusicFade( float fade_percent );
