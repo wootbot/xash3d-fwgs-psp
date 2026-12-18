@@ -1541,24 +1541,60 @@ void R_DrawCubemapView( const vec3_t origin, const vec3_t angles, int size )
 CL_FxBlend
 ===============
 */
+/*
+the client time modulo 2 pi: the effects below are sin( time * k + offset ) with
+integer k, the same in floats from this. A double sin costs ~23 us on the PSP and
+these are taken twice a frame for each entity that isn't opaque (~200 calls on
+coldburn_hl), so the time is kept for the frame (a double compare is a software
+call too: the bits are compared) and the sines are the VFPU's
+*/
+static float R_FxTime( void )
+{
+	static uint32_t last[2] = { 0xffffffff, 0xffffffff };
+	static float t;
+	uint32_t now[2];
+
+	memcpy( now, &gp_cl->time, sizeof( now ));
+	if( now[0] != last[0] || now[1] != last[1] )
+	{
+		last[0] = now[0];
+		last[1] = now[1];
+		t = (float)fmod( gp_cl->time, 2.0 * M_PI );
+	}
+	return t;
+}
+
+static float R_FxSin( float radians )
+{
+	float s, c;
+
+	SinCos( radians, &s, &c );
+	return s;
+}
+#define sinf R_FxSin
+
 int CL_FxBlend( cl_entity_t *e )
 {
 	int blend = 0;
-	float offset = ((int)e->index ) * 363.0f; // Use ent index to de-sync these fx
+	const float time = R_FxTime();
+
+	// Use ent index to de-sync these fx (index * 363 modulo 2 pi, below 2^24)
+	const float k = (float)e->index * 363.0f;
+	const float offset = k - (float)(int)( k * ( 0.5f / M_PI_F )) * ( 2.0f * M_PI_F );
 
 	switch( e->curstate.renderfx )
 	{
 	case kRenderFxPulseSlowWide:
-		blend = e->curstate.renderamt + 0x40 * sin( gp_cl->time * 2 + offset );
+		blend = e->curstate.renderamt + 0x40 * sinf( time * 2.0f + offset );
 		break;
 	case kRenderFxPulseFastWide:
-		blend = e->curstate.renderamt + 0x40 * sin( gp_cl->time * 8 + offset );
+		blend = e->curstate.renderamt + 0x40 * sinf( time * 8.0f + offset );
 		break;
 	case kRenderFxPulseSlow:
-		blend = e->curstate.renderamt + 0x10 * sin( gp_cl->time * 2 + offset );
+		blend = e->curstate.renderamt + 0x10 * sinf( time * 2.0f + offset );
 		break;
 	case kRenderFxPulseFast:
-		blend = e->curstate.renderamt + 0x10 * sin( gp_cl->time * 8 + offset );
+		blend = e->curstate.renderamt + 0x10 * sinf( time * 8.0f + offset );
 		break;
 	case kRenderFxFadeSlow:
 		if( !FBitSet( RI.rvp.flags, RF_DRAW_CUBEMAP ))
@@ -1597,27 +1633,27 @@ int CL_FxBlend( cl_entity_t *e )
 		blend = e->curstate.renderamt;
 		break;
 	case kRenderFxStrobeSlow:
-		blend = 20 * sin( gp_cl->time * 4 + offset );
+		blend = 20 * sinf( time * 4.0f + offset );
 		if( blend < 0 ) blend = 0;
 		else blend = e->curstate.renderamt;
 		break;
 	case kRenderFxStrobeFast:
-		blend = 20 * sin( gp_cl->time * 16 + offset );
+		blend = 20 * sinf( time * 16.0f + offset );
 		if( blend < 0 ) blend = 0;
 		else blend = e->curstate.renderamt;
 		break;
 	case kRenderFxStrobeFaster:
-		blend = 20 * sin( gp_cl->time * 36 + offset );
+		blend = 20 * sinf( time * 36.0f + offset );
 		if( blend < 0 ) blend = 0;
 		else blend = e->curstate.renderamt;
 		break;
 	case kRenderFxFlickerSlow:
-		blend = 20 * (sin( gp_cl->time * 2 ) + sin( gp_cl->time * 17 + offset ));
+		blend = 20 * (sinf( time * 2.0f ) + sinf( time * 17.0f + offset ));
 		if( blend < 0 ) blend = 0;
 		else blend = e->curstate.renderamt;
 		break;
 	case kRenderFxFlickerFast:
-		blend = 20 * (sin( gp_cl->time * 16 ) + sin( gp_cl->time * 23 + offset ));
+		blend = 20 * (sinf( time * 16.0f ) + sinf( time * 23.0f + offset ));
 		if( blend < 0 ) blend = 0;
 		else blend = e->curstate.renderamt;
 		break;
@@ -1654,3 +1690,4 @@ int CL_FxBlend( cl_entity_t *e )
 
 	return blend;
 }
+#undef sinf
