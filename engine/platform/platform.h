@@ -232,6 +232,7 @@ void PSP_VolatileInfo( size_t *used, int *blocks, size_t *total );
 void PSP_NetShutdown( void );
 void PSP_NetFrame( void );
 int PSP_NetPoolFree( void );
+void PSP_NetStatusDraw( void );
 void PSP_WatchdogLog( qboolean truncate, const char *fmt, ... );
 extern qboolean psp_nostdout;
 // where the main thread is, for the watchdog's stall report: fixed slots for the host

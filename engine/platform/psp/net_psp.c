@@ -19,11 +19,13 @@ GNU General Public License for more details.
 #include <pspnet.h>
 #include <pspnet_inet.h>
 #include <pspnet_apctl.h>
+#include <pspwlan.h>
 #include <pspnet_resolver.h>
 #include <psputility_netmodules.h>
 #include <psputility_netparam.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include "client.h" // the status overlay
 
 // the network stack and its modules cost memory, so nothing is loaded until
 // the engine wants real sockets (connect, listen server, server browser)
@@ -126,16 +128,80 @@ static void PSP_NetProfiles_f( void )
 	Con_Printf( "%d Wi-Fi profiles, net_psp_profile selects one\n", count );
 }
 
-static void PSP_NetPrintState( int state )
+/*
+==================
+the Wi-Fi status overlay
+
+top left while the PSP joins the access point, a moment after it's done
+==================
+*/
+static char psp_net_status[96];
+static double psp_net_status_until; // 0: shown until the next status
+
+static void PSP_NetStatus( double hold, const char *fmt, ... )
+{
+	va_list args;
+
+	va_start( args, fmt );
+	Q_vsnprintf( psp_net_status, sizeof( psp_net_status ), fmt, args );
+	va_end( args );
+	psp_net_status_until = hold > 0.0 ? Platform_DoubleTime() + hold : 0.0;
+}
+
+void PSP_NetStatusDraw( void )
+{
+	rgba_t color = { 255, 255, 255, 255 };
+	int w, h;
+
+	if( !psp_net_status[0] )
+		return;
+
+	if( psp_net_status_until && Platform_DoubleTime() > psp_net_status_until )
+	{
+		psp_net_status[0] = 0;
+		return;
+	}
+
+	// the smallest console font
+	cl_font_t *font = Con_GetFont( 0 );
+
+	if( !font || !font->valid )
+		return;
+
+	CL_DrawStringLen( font, psp_net_status, &w, &h, FONT_DRAW_UTF8 );
+	ref.dllFuncs.FillRGBA( kRenderTransTexture, 1, 1, w + 4, h + 2, 0, 0, 0, 160 );
+	CL_DrawString( 3, 2, psp_net_status, color, font, FONT_DRAW_UTF8 );
+}
+
+// PSP_NetConnect blocks the frame: the screen is drawn from its waits, with the status
+static void PSP_NetStatusRefresh( void )
+{
+	static double last;
+	static qboolean busy;
+
+	if( busy || host.status != HOST_FRAME || Platform_DoubleTime() - last < 0.1 )
+		return;
+
+	busy = true;
+	last = Platform_DoubleTime();
+	SCR_UpdateScreen();
+	busy = false;
+}
+
+static const char *PSP_NetStateName( int state )
 {
 	static const char *names[] =
 	{
 		"disconnected", "scanning", "joining", "getting IP address", "connected", "EAP authentication", "key exchange"
 	};
 
-	if( state >= 0 && state < (int)ARRAYSIZE( names ))
-		Con_Printf( "Wi-Fi: %s...\n", names[state] );
-	else Con_Printf( "Wi-Fi: state %d...\n", state );
+	return state >= 0 && state < (int)ARRAYSIZE( names ) ? names[state] : "connecting";
+}
+
+static void PSP_NetPrintState( int state )
+{
+	Con_Printf( "Wi-Fi: %s...\n", PSP_NetStateName( state ));
+	PSP_NetStatus( 0.0, "Wi-Fi: %s...", PSP_NetStateName( state ));
 }
 
 static qboolean PSP_NetLoadStack( void )
@@ -284,6 +350,8 @@ static qboolean PSP_NetTryConnect( int profile )
 	double start;
 
 	Con_Printf( "Wi-Fi: connecting with profile %d\n", profile );
+	PSP_NetStatus( 0.0, "Wi-Fi: connecting..." );
+	PSP_NetStatusRefresh();
 	psp_net.last_error = 0;
 
 	if(( ret = sceNetApctlConnect( profile )) < 0 )
@@ -324,6 +392,7 @@ static qboolean PSP_NetTryConnect( int profile )
 			break;
 		}
 
+		PSP_NetStatusRefresh();
 		sceKernelDelayThread( 50 * 1000 );
 	}
 
@@ -364,8 +433,15 @@ static void PSP_NetGotIP( void )
 	psp_net.joining = false;
 
 	if( sceNetApctlGetInfo( PSP_NET_APCTL_INFO_SSID, &info ) >= 0 )
+	{
 		Con_Printf( "Wi-Fi: connected to \"%.32s\", IP address %s\n", info.ssid, psp_net.ip );
-	else Con_Printf( "Wi-Fi: connected, IP address %s\n", psp_net.ip );
+		PSP_NetStatus( 3.0, "Wi-Fi: connected to %.32s", info.ssid );
+	}
+	else
+	{
+		Con_Printf( "Wi-Fi: connected, IP address %s\n", psp_net.ip );
+		PSP_NetStatus( 3.0, "Wi-Fi: connected" );
+	}
 }
 
 /*
@@ -378,6 +454,7 @@ leave the access point, PSP_NetConnectFrame joins it again
 void PSP_NetRejoin( const char *why )
 {
 	PSP_NetLog( "%s, joining again\n", why );
+	PSP_NetStatus( 0.0, "Wi-Fi: %s, joining again...", why );
 	sceNetApctlDisconnect();
 	psp_net.connected = psp_net.joining = false;
 	psp_net.join_attempts = 0;
@@ -393,6 +470,7 @@ static void PSP_NetJoinFailed( const char *why, int error )
 	sceNetApctlDisconnect();
 	psp_net.joining = false;
 	psp_net.join_next = Platform_DoubleTime() + 2.0;
+	PSP_NetStatus( 0.0, "Wi-Fi: %s, trying again (attempt %d)...", why, psp_net.join_attempts + 1 );
 }
 
 /*
@@ -426,6 +504,20 @@ qboolean PSP_NetConnectFrame( void )
 	{
 		if( now < psp_net.join_next )
 			return false;
+
+		// the WLAN switch is off: no attempts until it's on, said once
+		if( sceWlanGetSwitchState() == 0 )
+		{
+			static double said;
+
+			if( !said || now - said > 60.0 )
+			{
+				PSP_NetStatus( 5.0, "Wi-Fi: the WLAN switch is off" );
+				said = now;
+			}
+			psp_net.join_next = now + 2.0;
+			return false;
+		}
 
 		if( !PSP_NetLoadStack( ))
 		{
@@ -462,6 +554,7 @@ qboolean PSP_NetConnectFrame( void )
 		psp_net.joining = true;
 		psp_net.join_start = now;
 		psp_net.join_state = PSP_NET_APCTL_STATE_DISCONNECTED;
+		PSP_NetStatus( 0.0, "Wi-Fi: connecting..." );
 		return false;
 	}
 
@@ -484,7 +577,12 @@ qboolean PSP_NetConnectFrame( void )
 	{
 		PSP_NetJoinFailed( "timed out", state );
 	}
-	else psp_net.join_state = state;
+	else
+	{
+		if( state != psp_net.join_state )
+			PSP_NetStatus( 0.0, "Wi-Fi: %s...", PSP_NetStateName( state ));
+		psp_net.join_state = state;
+	}
 
 	return false;
 }
@@ -503,6 +601,14 @@ qboolean PSP_NetConnect( void )
 
 	if( psp_net.connected )
 		return true;
+
+	// before the network modules take their memory
+	if( sceWlanGetSwitchState() == 0 )
+	{
+		Con_Printf( S_ERROR "Wi-Fi: the WLAN switch is off\n" );
+		PSP_NetStatus( 5.0, "Wi-Fi: the WLAN switch is off" );
+		return false;
+	}
 
 	if( !PSP_NetLoadStack( ))
 		return false;
@@ -535,6 +641,8 @@ qboolean PSP_NetConnect( void )
 			// keep the stack and the modules loaded: unloading and reloading
 			// them between attempts hard-froze the whole PSP (PSPLink too)
 			Con_Printf( "Wi-Fi: retrying (%d of %d)\n", i + 1, APCTL_ATTEMPTS );
+			PSP_NetStatus( 0.0, "Wi-Fi: refused, trying again (%d of %d)...", i + 1, APCTL_ATTEMPTS );
+			PSP_NetStatusRefresh();
 			PSP_NetWaitDisconnected();
 			sceKernelDelayThread( 2 * 1000 * 1000 );
 		}
@@ -543,6 +651,7 @@ qboolean PSP_NetConnect( void )
 			goto got_ip;
 	}
 
+	PSP_NetStatus( 5.0, "Wi-Fi: no connection" );
 	return false;
 
 got_ip:

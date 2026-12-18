@@ -599,6 +599,7 @@ void V_PostRender( void )
 		OSK_Draw();
 #if XASH_PSP
 		PSP_SelMenuDraw();
+		PSP_NetStatusDraw();
 #endif
 		Platform_DrawCursor();
 
