@@ -69,6 +69,8 @@ The full chronological log up to 2026-12-17 is `Documentation/psp/progress-log.m
   writes (the ME hung after ~150 frames); it can't read the system timer and its COP0 count stands
   still, so time ME jobs from the main CPU; flushing its whole cache per model is slow.
 - The GE's CLUT goes stale in long runs of draws (red tint): CLOAD per draw.
+- A CLOAD right after a large draw can be lost (the texture keeps the palette before): load the
+  CLUT after TFLUSH (`GL_BindCommands`). Padding with NOPs instead didn't help.
 - PNG screenshots need ~256 KB in one piece for `deflateInit`: use TGA on big maps.
   `r_fullbright 1` on a heavy map overfilled the world display list and powered the PSP off once.
 - Display list overruns and uninitialised pointers have shown up as power-offs, not crashes.

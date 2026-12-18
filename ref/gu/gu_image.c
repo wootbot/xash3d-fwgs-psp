@@ -115,17 +115,6 @@ static uint *GL_TexImageCommands( uint *p, int level, int width, int height, int
 
 uint *GL_BindCommands( const gl_texture_t *texture, uint *p )
 {
-	// Set palette
-	if( texture->format == GU_PSM_T8 || texture->format == GU_PSM_T4 )
-	{
-		const qboolean t8 = texture->format == GU_PSM_T8;
-
-		*p++ = ( 0xc5 << 24 ) | (( t8 ? 0xff : 0x0f ) << 8 ) | texture->clutFormat; // CMODE
-		*p++ = ( 0xb0 << 24 ) | ((uint)texture->dstPalette & 0xffffff ); // CBP
-		*p++ = ( 0xb1 << 24 ) | (((uint)texture->dstPalette >> 8 ) & 0x0f0000 ); // CBPH
-		*p++ = ( 0xc4 << 24 ) | ( t8 ? PALETTE_BLOCKS : PALETTE_SIZE_T4 / 32 ); // CLOAD
-	}
-
 	// Set texture parameters
 	*p++ = ( 0xc2 << 24 ) | (( texture->numMips - 1 ) << 16 ) | ( FBitSet( texture->flags, TF_IMG_SWIZZLED ) ? GU_TRUE : GU_FALSE ); // TMODE
 	*p++ = ( 0xc3 << 24 ) | texture->format; // TPSM
@@ -184,6 +173,21 @@ uint *GL_BindCommands( const gl_texture_t *texture, uint *p )
 	}
 
 	*p++ = 0xcb << 24; // TFLUSH
+
+	// the palette after TFLUSH: a CLUT load (CLOAD) right after a large draw was
+	// sometimes lost, and the texture drawn with the palette before (kz_lain's water
+	// after the additive rain, for 15-40 frames at a time). After TFLUSH it always
+	// takes; NOPs in its place didn't help. See LM_CLOAD for the lightmaps
+	if( texture->format == GU_PSM_T8 || texture->format == GU_PSM_T4 )
+	{
+		const qboolean t8 = texture->format == GU_PSM_T8;
+
+		*p++ = ( 0xc5 << 24 ) | (( t8 ? 0xff : 0x0f ) << 8 ) | texture->clutFormat; // CMODE
+		*p++ = ( 0xb0 << 24 ) | ((uint)texture->dstPalette & 0xffffff ); // CBP
+		*p++ = ( 0xb1 << 24 ) | (((uint)texture->dstPalette >> 8 ) & 0x0f0000 ); // CBPH
+		*p++ = ( 0xc4 << 24 ) | ( t8 ? PALETTE_BLOCKS : PALETTE_SIZE_T4 / 32 ); // CLOAD
+	}
+
 	return p;
 }
 
