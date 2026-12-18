@@ -774,7 +774,17 @@ an entity plays it: loaded soon if it isn't
 */
 void Mod_UseSequence( model_t *mod, int seq )
 {
-	if( !mod || !Mod_AnimsUsable( mod, seq ))
+	const studiohdr_t *hdr;
+
+	if( !mod || mod->type != mod_studio || !( hdr = mod->cache.data ))
+		return;
+
+	// the renderers draw one the model doesn't have as its first (R_StudioSetupBones),
+	// e.g. kz_lain's cycler_sprite grass asks for 1 of 1
+	if( seq < 0 || seq >= hdr->numseq )
+		seq = 0;
+
+	if( !Mod_AnimsUsable( mod, seq ))
 		return;
 
 	mod_seqanim_t *s = &MOD_ANIMS( mod )->seq[seq];
@@ -807,6 +817,7 @@ static void Mod_AnimLoaded( model_t *mod, int seq, byte *alloc, byte *data )
 	a->seq[seq].data = data;
 	a->loaded += a->seq[seq].size;
 	pseq->animindex = (int32_t)( data - (byte *)hdr );
+	sceKernelDcacheWritebackRange( pseq, sizeof( *pseq ));
 	Con_Reportf( "%s: %s loaded, %d KB\n", mod->name, pseq->label, ( a->seq[seq].size + 1023 ) >> 10 );
 }
 
@@ -883,6 +894,7 @@ static size_t Mod_AnimFree( model_t *mod, int seq )
 	const size_t size = a->seq[seq].size;
 
 	pseq->animindex = (int32_t)( a->bind - (byte *)hdr );
+	sceKernelDcacheWritebackRange( pseq, sizeof( *pseq )); // before the Media Engine reads it again
 	Mem_Free( a->seq[seq].alloc );
 	a->seq[seq].alloc = a->seq[seq].data = NULL;
 	a->loaded -= size;

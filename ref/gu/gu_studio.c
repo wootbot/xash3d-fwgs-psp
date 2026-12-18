@@ -1345,6 +1345,7 @@ typedef struct meprop_s
 	const cl_entity_t	*ent;	// NULL: empty
 	const studiohdr_t	*hdr;
 	int	sequence, effects, renderfx;
+	int	animindex;	// of the sequence: it changes when its animation is loaded or freed
 	vec3_t	origin, angles;
 	float	lighttime;	// the light is from, < 0: none
 	melight_t	light;
@@ -1968,6 +1969,17 @@ static void R_MeTransform( const mebones_frame_t *frame, const cl_entity_t *e, c
 	R_MeAnglesMatrix( out, origin, sy, cy, sp, cp, sr, cr );
 }
 
+// the sequence drawn: one the model doesn't have is 0, as R_StudioSetupBones sets it.
+// kz_lain's cycler_sprite grass and bushes ask for 1 of 1: the Media Engine left them to
+// the main CPU on the frame after each packet (until it set 0), which loses most of their
+// thin masked blades (bilinear filtering): they flickered
+static inline int R_MeSeqIndex( const cl_entity_t *e, const studiohdr_t *hdr )
+{
+	const int seq = e->curstate.sequence;
+
+	return seq >= 0 && seq < hdr->numseq ? seq : 0;
+}
+
 // R_StudioEstimateFrame
 static float R_MeEstimateFrame( const mebones_frame_t *frame, const cl_entity_t *e, const mstudioseqdesc_t *pseqdesc )
 {
@@ -2008,7 +2020,7 @@ static void R_StudioMeBonesKey( mebones_key_t *k, const cl_entity_t *e, const st
 	k->hdr = hdr;
 	k->time = time;
 	k->interpolate = interpolate;
-	k->sequence = e->curstate.sequence;
+	k->sequence = R_MeSeqIndex( e, hdr );
 	k->prevsequence = e->latched.prevsequence;
 	k->renderfx = e->curstate.renderfx;
 	k->frame = e->curstate.frame;
@@ -2059,9 +2071,10 @@ static meprop_t *R_MePropGet( const cl_entity_t *e, const studiohdr_t *hdr, cons
 	return &r_mebones_me.props[(((uint)(uintptr_t)e * 2654435761u ) >> 16 ) & ( MEPROP_CACHE - 1 )];
 }
 
-static qboolean R_MePropValid( const meprop_t *p, const cl_entity_t *e, const studiohdr_t *hdr )
+// a pose from before the animation was loaded is the bones' default one (Mod_UseSequence)
+static qboolean R_MePropValid( const meprop_t *p, const cl_entity_t *e, const studiohdr_t *hdr, const mstudioseqdesc_t *pseqdesc )
 {
-	return p->ent == e && p->hdr == hdr && p->sequence == e->curstate.sequence && p->effects == e->curstate.effects
+	return p->ent == e && p->hdr == hdr && p->sequence == R_MeSeqIndex( e, hdr ) && p->animindex == pseqdesc->animindex && p->effects == e->curstate.effects
 		&& p->renderfx == e->curstate.renderfx && VectorCompare( p->origin, e->origin ) && VectorCompare( p->angles, e->angles );
 }
 
@@ -2077,13 +2090,13 @@ static mebones_ent_t *R_MeGather( const mebones_frame_t *frame, const cl_entity_
 	if( !m )
 		return NULL;
 
-	const mstudioseqdesc_t *pseqdesc = pseqdescs + e->curstate.sequence;
+	const mstudioseqdesc_t *pseqdesc = pseqdescs + R_MeSeqIndex( e, hdr );
 	meprop_t *const prop = player ? NULL : R_MePropGet( e, hdr, pseqdesc, frame->time );
 
 	m->index = e->index;
 	VectorCopy( e->origin, m->origin );
 
-	if( prop && R_MePropValid( prop, e, hdr ))
+	if( prop && R_MePropValid( prop, e, hdr, pseqdesc ))
 	{
 		m->prop = prop;
 		m->key.hdr = NULL; // not the main CPU's
@@ -2187,7 +2200,8 @@ static mebones_ent_t *R_MeGather( const mebones_frame_t *frame, const cl_entity_
 		// the bones are stored when there are any (R_MeBones)
 		prop->ent = NULL;
 		prop->hdr = hdr;
-		prop->sequence = e->curstate.sequence;
+		prop->sequence = R_MeSeqIndex( e, hdr );
+		prop->animindex = m->seq[0].pseqdesc->animindex;
 		prop->effects = e->curstate.effects;
 		prop->renderfx = e->curstate.renderfx;
 		VectorCopy( e->origin, prop->origin );
@@ -2842,7 +2856,7 @@ static void R_MeClassify( const mebones_frame_t *frame, const cl_entity_t *e, me
 
 	if( e->curstate.renderfx == kRenderFxDistort || e->curstate.renderfx == kRenderFxHologram || e->curstate.renderfx == kRenderFxExplode )
 		return;
-	if( hdr->numbones <= 0 || hdr->numbones > MAXSTUDIOBONES || e->curstate.sequence < 0 || e->curstate.sequence >= hdr->numseq )
+	if( hdr->numbones <= 0 || hdr->numbones > MAXSTUDIOBONES )
 		return;
 
 	if( !c->small )
@@ -11761,6 +11775,11 @@ static void R_StudioLoadTexture( model_t *mod, studiohdr_t *phdr, mstudiotexture
 
 	if( FBitSet( ptexture->flags, STUDIO_NF_NOMIPS ))
 		SetBits( flags, TF_NOMIPMAP );
+
+	// blades and leaves a few pixels wide are a texel or none once the texture is
+	// downscaled: bilinear filtering takes them under the alpha test's 0x7f
+	if( FBitSet( ptexture->flags, STUDIO_NF_MASKED ))
+		SetBits( flags, TF_NEAREST );
 
 	if( FBitSet( gp_host->features, ENGINE_IMPROVED_LINETRACE ) && FBitSet( ptexture->flags, STUDIO_NF_MASKED ))
 		flags |= TF_KEEP_SOURCE; // Paranoia2 texture alpha-tracing
