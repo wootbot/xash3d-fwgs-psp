@@ -789,7 +789,7 @@ void Mod_UseSequence( model_t *mod, int seq )
 
 	mod_seqanim_t *s = &MOD_ANIMS( mod )->seq[seq];
 
-	s->used = host.realtime;
+	s->used = host.realtime_f;
 	if( s->data || ( mod_animio.mod == mod && mod_animio.seq == seq ) || mod_numanimreq == MOD_ANIM_REQUESTS )
 		return;
 

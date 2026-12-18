@@ -1918,7 +1918,7 @@ qboolean Mod_Use( model_t *mod )
 		return true;
 
 	// 1/10 s
-	mod->numleafs = host.realtime * 10;
+	mod->numleafs = host.realtime_tenths;
 
 	const qboolean cold = Mod_IsCold( mod );
 
@@ -1927,7 +1927,7 @@ qboolean Mod_Use( model_t *mod )
 	if( !cold && !Mod_IsTiny( mod ))
 		return true;
 
-	if( mod == mod_aio.mod || mod->numplanes < 0 || mod->numplanes > host.realtime || mod_numrequests == MOD_REQUESTS )
+	if( mod == mod_aio.mod || mod->numplanes < 0 || mod->numplanes > host.realtime_f || mod_numrequests == MOD_REQUESTS )
 		return !cold;
 
 	for( int i = 0; i < mod_numrequests; i++ )

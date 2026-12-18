@@ -365,6 +365,12 @@ typedef struct host_parm_s
 
 	// default game directory, passed to us from game launcher
 	string default_gamedir;
+
+#if XASH_PSP
+	// realtime, once a frame, for what is done per entity: the PSP has no double FPU
+	float realtime_f;
+	int   realtime_tenths;
+#endif
 } host_parm_t;
 
 extern host_parm_t	host;

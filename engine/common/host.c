@@ -634,6 +634,10 @@ static qboolean Host_FilterTime( double time )
 	double scale = sys_timescale.value;
 
 	host.realtime += time * scale;
+#if XASH_PSP
+	host.realtime_f = host.realtime;
+	host.realtime_tenths = host.realtime * 10;
+#endif
 	double dt = host.realtime - oldtime;
 
 	// clamp the fps in multiplayer games
