@@ -334,12 +334,24 @@ static void GL_SetupFogColorForSurfacesEx( int passes, qboolean lightmaps )
 		return;
 	}
 
-	float div = passes - 1;
-	float factor = passes;
+	// pow is a software double call on the PSP (~8 us each): kept for the colour
+	// and the pass count, that change about never (each translucent brush model
+	// and the world come here, the lightmap passes too)
+	static vec3_t last_color, color;
+	static int last_passes;
 	vec3_t fogColor;
-	fogColor[0] = pow( RI.fogColor[0] / div, ( 1.0f / factor ));
-	fogColor[1] = pow( RI.fogColor[1] / div, ( 1.0f / factor ));
-	fogColor[2] = pow( RI.fogColor[2] / div, ( 1.0f / factor ));
+
+	if( passes != last_passes || !VectorCompare( RI.fogColor, last_color ))
+	{
+		float div = passes - 1;
+		float factor = passes;
+		color[0] = pow( RI.fogColor[0] / div, ( 1.0f / factor ));
+		color[1] = pow( RI.fogColor[1] / div, ( 1.0f / factor ));
+		color[2] = pow( RI.fogColor[2] / div, ( 1.0f / factor ));
+		VectorCopy( RI.fogColor, last_color );
+		last_passes = passes;
+	}
+	VectorCopy( color, fogColor );
 
 	// the lightmap pass adds its colour twice (R_BlendLightmaps), as ref_gl
 	if( lm_overbright && lightmaps )
@@ -5247,7 +5259,9 @@ void R_DrawBrushModel( cl_entity_t *e )
 	}
 
 	// the guard band clipper works in model space
-	GU_ClipSetModelFrustum( RI.objectMatrix );
+	if( rotated )
+		GU_ClipSetModelFrustum( RI.objectMatrix );
+	else GU_ClipSetTranslatedFrustum( e->origin ); // ~1 us instead of a matrix product
 
 	if( FBitSet( gp_host->features, ENGINE_QUAKE_COMPATIBLE ) && FBitSet( clmodel->flags, MODEL_TRANSPARENT ))
 		e->curstate.rendermode = kRenderTransAlpha;
