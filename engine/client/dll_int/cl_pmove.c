@@ -443,12 +443,52 @@ static void CL_CopyEntityToPhysEnt( physent_t *pe, entity_state_t *state, qboole
 
 #if XASH_PSP
 // the visents are only filled in when something looks at them: hardly ever,
-// and they are as big as the whole data cache
+// and they are as big as the whole data cache. Below filled they all are; a vis trace
+// fills only the ones its segment can touch (a glow sprite's: ~5 us each, all ~160 of
+// coldburn_hl's for the first after each packet), by their boxes, from the states when
+// the first one after a packet needs them
 static struct
 {
 	int filled;
+	int boxed;	// box[] and cull[] are good below
 	entity_state_t *states[MAX_PHYSENTS];
+	float box[MAX_PHYSENTS][6];
+	byte cull[MAX_PHYSENTS];	// the box can cull
+	byte done[MAX_PHYSENTS];	// filled above filled
 } visents;
+
+// the absolute link box of the physent CL_CopyEntityToPhysEnt makes of a visent's state
+static qboolean CL_VisentBox( const entity_state_t *state, model_t *mod, float *box )
+{
+	physent_t pe;
+
+	pe.solid = state->solid;
+	pe.model = NULL;
+	if( state->solid != SOLID_BBOX && !( state->solid != SOLID_BSP && mod->type == mod_studio ))
+		pe.model = mod;
+
+	if( VectorIsNull( state->mins ))
+	{
+		VectorCopy( mod->mins, pe.mins );
+		VectorCopy( mod->maxs, pe.maxs );
+	}
+	else
+	{
+		VectorCopy( state->mins, pe.mins );
+		VectorCopy( state->maxs, pe.maxs );
+	}
+	VectorCopy( state->origin, pe.origin );
+	VectorCopy( state->angles, pe.angles );
+
+	return PM_PhysEntAbsBox( &pe, box );
+}
+
+static int CL_VisentNotFilled( physent_t *pe )
+{
+	const int i = pe - clgame.pmove->visents;
+
+	return i >= visents.filled && !visents.done[i];
+}
 #endif
 
 /*
@@ -462,9 +502,40 @@ void CL_FillVisents( void )
 {
 #if XASH_PSP
 	for( ; visents.filled < clgame.pmove->numvisent; visents.filled++ )
-		CL_CopyEntityToPhysEnt( &clgame.pmove->visents[visents.filled], visents.states[visents.filled], true );
+	{
+		if( !visents.done[visents.filled] )
+			CL_CopyEntityToPhysEnt( &clgame.pmove->visents[visents.filled], visents.states[visents.filled], true );
+	}
 #endif
 }
+
+#if XASH_PSP
+// the ones a trace from start to end in the pmove's hull can touch
+static void CL_FillVisentsAlong( const vec3_t start, const vec3_t end )
+{
+	pm_sweep_t sweep;
+
+	if( visents.filled >= clgame.pmove->numvisent )
+		return;
+
+	for( visents.boxed = Q_max( visents.boxed, visents.filled ); visents.boxed < clgame.pmove->numvisent; visents.boxed++ )
+	{
+		const entity_state_t *state = visents.states[visents.boxed];
+
+		visents.cull[visents.boxed] = CL_VisentBox( state, CL_ModelHandle( state->modelindex ), visents.box[visents.boxed] );
+	}
+
+	PM_SweepInit( &sweep, clgame.pmove, clgame.pmove->visents, start, end );
+	for( int i = visents.filled; i < clgame.pmove->numvisent; i++ )
+	{
+		if( visents.done[i] || ( visents.cull[i] && PM_SweepMissesBox( &sweep, visents.box[i], 1.0f )))
+			continue;
+
+		CL_CopyEntityToPhysEnt( &clgame.pmove->visents[i], visents.states[i], true );
+		visents.done[i] = true;
+	}
+}
+#endif
 
 /*
 ====================
@@ -498,7 +569,10 @@ static void CL_AddLinksToPmove( frame_t *frame )
 		if(( model->hulls[1].lastclipnode || model->type == mod_studio ) && clgame.pmove->numvisent < MAX_PHYSENTS )
 		{
 #if XASH_PSP
-			visents.states[clgame.pmove->numvisent] = state;
+			const int n = clgame.pmove->numvisent;
+
+			visents.states[n] = state;
+			visents.done[n] = false;
 #else
 			pe = &clgame.pmove->visents[clgame.pmove->numvisent];
 			CL_CopyEntityToPhysEnt( pe, state, true );
@@ -607,7 +681,7 @@ void CL_SetSolidEntities( void )
 	// share to visents
 	clgame.pmove->visents[0] = clgame.pmove->physents[0];
 #if XASH_PSP
-	visents.filled = 1;
+	visents.filled = visents.boxed = 1;
 #endif
 
 	// add all other entities exlucde players
@@ -841,10 +915,15 @@ pmtrace_t *CL_VisTraceLine( vec3_t start, vec3_t end, int flags )
 	int		old_usehull;
 	static pmtrace_t	tr;
 
-	CL_FillVisents();
 	old_usehull = clgame.pmove->usehull;
 	clgame.pmove->usehull = 2;
+#if XASH_PSP
+	CL_FillVisentsAlong( start, end );
+	tr = PM_PlayerTraceExt( clgame.pmove, start, end, flags, clgame.pmove->numvisent, clgame.pmove->visents, -1, visents.filled < clgame.pmove->numvisent ? CL_VisentNotFilled : NULL );
+#else
+	CL_FillVisents();
 	tr = PM_PlayerTraceExt( clgame.pmove, start, end, flags, clgame.pmove->numvisent, clgame.pmove->visents, -1, NULL );
+#endif
 	clgame.pmove->usehull = old_usehull;
 
 	return &tr;

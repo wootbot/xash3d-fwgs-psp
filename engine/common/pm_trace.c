@@ -459,23 +459,7 @@ static qboolean PM_ReachCached( const playermove_t *pmove, const physent_t *ents
 	return pm_reach.pmove == pmove && ents == pmove->physents && pmove->numphysent == pm_reach.num;
 }
 
-// the player box swept from start to end, one unit larger like the server's link boxes
-typedef struct
-{
-	qboolean	cached;
-	float	lo[3], hi[3];
-
-	// a long trace (SevenKewp's HUD looks 8192 units ahead): its segment against the link
-	// box grown by the player's box, from the start to the nearest hit so far. The box of
-	// the sweep takes in most of the map then, and a physent the segment meets only further
-	// on can't change the result: PM_PlayerTraceExt keeps the nearest
-	qboolean	segment;
-	float	start[3], inv[3];	// 1 / ( end - start ), 0 for (next to) no movement along it
-	float	grow_lo[3], grow_hi[3];
-	float	margin;		// a unit of the trace
-} pm_sweep_t;
-
-static void PM_SweepInit( pm_sweep_t *sw, const playermove_t *pmove, const physent_t *ents, const vec3_t start, const vec3_t end )
+void PM_SweepInit( pm_sweep_t *sw, const playermove_t *pmove, const physent_t *ents, const vec3_t start, const vec3_t end )
 {
 	const float *pmins = host.player_mins[pmove->usehull];
 	const float *pmaxs = host.player_maxs[pmove->usehull];
@@ -506,29 +490,35 @@ static void PM_SweepInit( pm_sweep_t *sw, const playermove_t *pmove, const physe
 	sw->margin = 1.0f / len;
 }
 
+// the physent's absolute link box (mins, maxs), false when it can't be culled
+qboolean PM_PhysEntAbsBox( const physent_t *pe, float *box )
+{
+	vec3_t emins, emaxs;
+
+	if( !PM_PhysEntLinkBox( pe, emins, emaxs ))
+		return false;
+	VectorAdd( pe->origin, emins, box );
+	VectorAdd( pe->origin, emaxs, box + 3 );
+	return true;
+}
+
 // nearest: the fraction of the nearest hit so far
 static qboolean PM_PhysEntOutOfReach( const pm_sweep_t *sw, const physent_t *ents, int i, float nearest )
 {
-	vec3_t emins, emaxs;
-	const float *box;
 	float ebox[6];
 
 	if( i == 0 )
 		return false;
 
 	if( sw->cached )
-	{
-		box = pm_reach.box[i];
-	}
-	else
-	{
-		if( !PM_PhysEntLinkBox( &ents[i], emins, emaxs ))
-			return false;
-		VectorAdd( ents[i].origin, emins, ebox );
-		VectorAdd( ents[i].origin, emaxs, ebox + 3 );
-		box = ebox;
-	}
+		return PM_SweepMissesBox( sw, pm_reach.box[i], nearest );
 
+	return PM_PhysEntAbsBox( &ents[i], ebox ) && PM_SweepMissesBox( sw, ebox, nearest );
+}
+
+// true when the sweep can't touch the absolute box before nearest
+qboolean PM_SweepMissesBox( const pm_sweep_t *sw, const float *box, float nearest )
+{
 	if( sw->lo[0] > box[3] || sw->hi[0] < box[0]
 		|| sw->lo[1] > box[4] || sw->hi[1] < box[1]
 		|| sw->lo[2] > box[5] || sw->hi[2] < box[2] )

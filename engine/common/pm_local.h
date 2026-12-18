@@ -33,6 +33,26 @@ int PM_TestPlayerPosition( playermove_t *pmove, vec3_t pos, pmtrace_t *ptrace, p
 #if XASH_PSP
 void PM_BeginReachCache( const playermove_t *pmove, int keep );
 void PM_EndReachCache( void );
+
+// the player box swept from start to end, one unit larger like the server's link boxes
+typedef struct
+{
+	qboolean	cached;
+	float	lo[3], hi[3];
+
+	// a long trace (SevenKewp's HUD looks 8192 units ahead): its segment against the link
+	// box grown by the player's box, from the start to the nearest hit so far. The box of
+	// the sweep takes in most of the map then, and a physent the segment meets only further
+	// on can't change the result: PM_PlayerTraceExt keeps the nearest
+	qboolean	segment;
+	float	start[3], inv[3];	// 1 / ( end - start ), 0 for (next to) no movement along it
+	float	grow_lo[3], grow_hi[3];
+	float	margin;		// a unit of the trace
+} pm_sweep_t;
+
+void PM_SweepInit( pm_sweep_t *sw, const playermove_t *pmove, const physent_t *ents, const vec3_t start, const vec3_t end );
+qboolean PM_SweepMissesBox( const pm_sweep_t *sw, const float *box, float nearest );
+qboolean PM_PhysEntAbsBox( const physent_t *pe, float *box );
 #endif
 int PM_HullPointContents( hull_t *hull, int num, const vec3_t p );
 int PM_TruePointContents( playermove_t *pmove, const vec3_t p );
