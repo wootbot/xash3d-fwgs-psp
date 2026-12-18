@@ -451,6 +451,15 @@ typedef struct
 {
 	qboolean	cached;
 	float	lo[3], hi[3];
+
+	// a long trace (SevenKewp's HUD looks 8192 units ahead): its segment against the link
+	// box grown by the player's box, from the start to the nearest hit so far. The box of
+	// the sweep takes in most of the map then, and a physent the segment meets only further
+	// on can't change the result: PM_PlayerTraceExt keeps the nearest
+	qboolean	segment;
+	float	start[3], inv[3];	// 1 / ( end - start ), 0 for (next to) no movement along it
+	float	grow_lo[3], grow_hi[3];
+	float	margin;		// a unit of the trace
 } pm_sweep_t;
 
 static void PM_SweepInit( pm_sweep_t *sw, const playermove_t *pmove, const physent_t *ents, const vec3_t start, const vec3_t end )
@@ -458,15 +467,34 @@ static void PM_SweepInit( pm_sweep_t *sw, const playermove_t *pmove, const physe
 	const float *pmins = host.player_mins[pmove->usehull];
 	const float *pmaxs = host.player_maxs[pmove->usehull];
 
+	vec3_t delta;
+
 	for( int j = 0; j < 3; j++ )
 	{
 		sw->lo[j] = Q_min( start[j], end[j] ) + pmins[j] - 1.0f;
 		sw->hi[j] = Q_max( start[j], end[j] ) + pmaxs[j] + 1.0f;
 	}
 	sw->cached = PM_ReachCached( pmove, ents );
+
+	VectorSubtract( end, start, delta );
+	const float len = VectorLength( delta );
+
+	sw->segment = len > 64.0f;
+	if( !sw->segment )
+		return;
+
+	for( int j = 0; j < 3; j++ )
+	{
+		sw->start[j] = start[j];
+		sw->inv[j] = fabsf( delta[j] ) > 0.001f ? 1.0f / delta[j] : 0.0f;
+		sw->grow_lo[j] = pmaxs[j] + 1.0f;
+		sw->grow_hi[j] = 1.0f - pmins[j];
+	}
+	sw->margin = 1.0f / len;
 }
 
-static qboolean PM_PhysEntOutOfReach( const pm_sweep_t *sw, const physent_t *ents, int i )
+// nearest: the fraction of the nearest hit so far
+static qboolean PM_PhysEntOutOfReach( const pm_sweep_t *sw, const physent_t *ents, int i, float nearest )
 {
 	vec3_t emins, emaxs;
 	const float *box;
@@ -488,9 +516,43 @@ static qboolean PM_PhysEntOutOfReach( const pm_sweep_t *sw, const physent_t *ent
 		box = ebox;
 	}
 
-	return sw->lo[0] > box[3] || sw->hi[0] < box[0]
+	if( sw->lo[0] > box[3] || sw->hi[0] < box[0]
 		|| sw->lo[1] > box[4] || sw->hi[1] < box[1]
-		|| sw->lo[2] > box[5] || sw->hi[2] < box[2];
+		|| sw->lo[2] > box[5] || sw->hi[2] < box[2] )
+		return true;
+
+	if( !sw->segment )
+		return false;
+
+	float t0 = 0.0f, t1 = nearest + sw->margin;
+
+	for( int j = 0; j < 3; j++ )
+	{
+		const float lo = box[j] - sw->grow_lo[j];
+		const float hi = box[j + 3] + sw->grow_hi[j];
+
+		// the box test took care of it
+		if( sw->inv[j] == 0.0f )
+			continue;
+
+		float ta = ( lo - sw->start[j] ) * sw->inv[j];
+		float tb = ( hi - sw->start[j] ) * sw->inv[j];
+
+		if( ta > tb )
+		{
+			const float t = ta;
+			ta = tb;
+			tb = t;
+		}
+
+		if( ta > t0 )
+			t0 = ta;
+		if( tb < t1 )
+			t1 = tb;
+		if( t0 > t1 )
+			return true;
+	}
+	return false;
 }
 #endif
 
@@ -521,7 +583,7 @@ pmtrace_t PM_PlayerTraceExt( playermove_t *pmove, vec3_t start, vec3_t end, int 
 			break;
 
 #if XASH_PSP
-		if( PM_PhysEntOutOfReach( &sweep, ents, i ))
+		if( PM_PhysEntOutOfReach( &sweep, ents, i, trace_total.fraction ))
 			continue;
 #endif
 
@@ -760,7 +822,7 @@ int PM_TestPlayerPosition( playermove_t *pmove, vec3_t pos, pmtrace_t *ptrace, p
 		int hullcount;
 
 #if XASH_PSP
-		if( PM_PhysEntOutOfReach( &sweep, pmove->physents, i ))
+		if( PM_PhysEntOutOfReach( &sweep, pmove->physents, i, 1.0f ))
 			continue;
 #endif
 
