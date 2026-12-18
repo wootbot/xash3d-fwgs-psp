@@ -14,8 +14,11 @@ GNU General Public License for more details.
 */
 
 /*
-The buttons are gamepad keys, the analog stick turns the view (at a quarter speed
-while L or R is held) or scrolls the console. With HOME held,
+The buttons are gamepad keys, the analog stick turns the view (slower while L or R
+is held, psp_joy_aimscale) or scrolls the console. The turn speed goes from
+psp_joy_speed_min just outside the deadzone (psp_joy_dz_min) along the curve to
+psp_joy_ramp_start of joy_yaw / joy_pitch degrees a second at the edge, held there it
+ramps up to all of it (psp_joy_ramp_time, see PSP_JoyLook). With HOME held,
 buttons send K_AUX16 + index instead, for extra binds.
 The key names match the old PSP port, so its configs keep working.
 */
@@ -57,6 +60,10 @@ static CVAR_DEFINE_AUTO( psp_joy_dz_min, "15", FCVAR_ARCHIVE, "analog stick inne
 static CVAR_DEFINE_AUTO( psp_joy_dz_max, "0", FCVAR_ARCHIVE, "analog stick outer deadzone (0 - 127)" );
 static CVAR_DEFINE_AUTO( psp_joy_cv_power, "2", FCVAR_ARCHIVE, "analog stick curve power (0 - 10)" );
 static CVAR_DEFINE_AUTO( psp_joy_cv_expo, "0.5", FCVAR_ARCHIVE, "analog stick curve expo (0 - 1.0)" );
+static CVAR_DEFINE_AUTO( psp_joy_speed_min, "0", FCVAR_ARCHIVE, "analog stick turn speed just outside the deadzone, degrees a second" );
+static CVAR_DEFINE_AUTO( psp_joy_aimscale, "0.25", FCVAR_ARCHIVE, "analog stick turn speed while L or R is held (0 - 1)" );
+static CVAR_DEFINE_AUTO( psp_joy_ramp_time, "0.5", FCVAR_ARCHIVE, "seconds at the stick's edge until the top turn speed (0 = at once)" );
+static CVAR_DEFINE_AUTO( psp_joy_ramp_start, "0.5", FCVAR_ARCHIVE, "turn speed at the edge before the ramp, a fraction of the top one (0.1 - 1)" );
 
 static short psp_joymap[256]; // raw stick value to axis value
 static qboolean psp_joy_init;
@@ -109,6 +116,61 @@ static void PSP_BuildJoyMap( void )
 		psp_joymap[i] = (short)( PSP_JoyAxisCompute( i, psp_joy_dz_min.value, psp_joy_dz_max.value,
 			psp_joy_cv_power.value, psp_joy_cv_expo.value ) * 256.0f );
 	}
+}
+
+// psp_joy_trace <seconds>: the raw stick and the turn values in the console, 10 a second
+static double psp_joy_trace_until;
+
+static void PSP_JoyTrace_f( void )
+{
+	psp_joy_trace_until = host.realtime + ( Cmd_Argc() > 1 ? Q_atof( Cmd_Argv( 1 )) : 10.0 );
+}
+
+static convar_t *joy_yaw_cvar, *joy_pitch_cvar, *joy_yaw_dz_cvar, *joy_pitch_dz_cvar;
+
+/*
+the speed from psp_joy_speed_min outside the deadzone along the curve to
+psp_joy_ramp_start of the top one at the edge. The nub reads its maximum for
+the outer part of its travel, so the edge alone can't tell more tilt: held
+there, the speed ramps up to the top one in psp_joy_ramp_time seconds
+*/
+static short PSP_JoyLook( short v, int raw, const convar_t *sens, float *edge_time, float dt )
+{
+	const float edge = 127.0f - bound( 0.0f, psp_joy_dz_max.value, 127.0f ) - 3.0f;
+	const float start = bound( 0.1f, psp_joy_ramp_start.value, 1.0f );
+	float frac;
+
+	if( !v )
+	{
+		*edge_time = 0.0f;
+		return 0;
+	}
+
+	if( fabsf( raw - 127.5f ) >= edge )
+	{
+		const float ramp = Q_max( psp_joy_ramp_time.value, 0.0f );
+
+		*edge_time += dt;
+		frac = ramp > 0.0f ? start + ( 1.0f - start ) * Q_min( *edge_time / ramp, 1.0f ) : 1.0f;
+	}
+	else
+	{
+		*edge_time = 0.0f;
+		frac = start * Q_min( abs( v ) / 32512.0f, 1.0f );
+	}
+
+	const float full = sens ? fabsf( sens->value ) : 0.0f;
+	const float minfrac = full > 0.0f ? bound( 0.0f, psp_joy_speed_min.value / full, 1.0f ) : 0.0f;
+	const float f = minfrac + ( 1.0f - minfrac ) * frac;
+
+	return (short)( v > 0 ? f * 32767.0f : -f * 32767.0f );
+}
+
+// the engine's axis deadzones would cut the slow speeds off: the stick's own replaces them
+static void PSP_JoyClearEngineDeadzone( convar_t *cv )
+{
+	if( cv && cv->value != 0.0f )
+		Cvar_DirectSet( cv, "0" );
 }
 
 void Platform_RunEvents( void )
@@ -224,11 +286,46 @@ void Platform_RunEvents( void )
 	else
 		Con_SetFullscreen( false ); // the console is closed
 
-	// L or R held: a quarter of the speed, for aiming
+	if( !joy_yaw_cvar )
+	{
+		joy_yaw_cvar = Cvar_FindVar( "joy_yaw" );
+		joy_pitch_cvar = Cvar_FindVar( "joy_pitch" );
+		joy_yaw_dz_cvar = Cvar_FindVar( "joy_yaw_deadzone" );
+		joy_pitch_dz_cvar = Cvar_FindVar( "joy_pitch_deadzone" );
+	}
+	PSP_JoyClearEngineDeadzone( joy_yaw_dz_cvar );
+	PSP_JoyClearEngineDeadzone( joy_pitch_dz_cvar );
+
+	{
+		static float edge_x, edge_y;
+		static double last;
+		const float dt = bound( 0.0, host.realtime - last, 0.1 );
+
+		last = host.realtime;
+		x = PSP_JoyLook( x, buf.Lx, joy_yaw_cvar, &edge_x, dt );
+		y = PSP_JoyLook( y, buf.Ly, joy_pitch_cvar, &edge_y, dt );
+	}
+
+	// L or R held: slower, for aiming
 	if( FBitSet( buf.Buttons, PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER ))
 	{
-		x /= 4;
-		y /= 4;
+		const float scale = bound( 0.0f, psp_joy_aimscale.value, 1.0f );
+
+		x = (short)( x * scale );
+		y = (short)( y * scale );
+	}
+
+	if( psp_joy_trace_until > host.realtime )
+	{
+		static double next;
+
+		if( host.realtime >= next )
+		{
+			next = host.realtime + 0.1;
+			Con_Printf( "JOY raw %3d %3d -> yaw %6d pitch %6d (%.1f, %.1f deg/s)\n", buf.Lx, buf.Ly, x, y,
+				joy_yaw_cvar ? fabsf( joy_yaw_cvar->value ) * x / 32767.0f : 0.0f,
+				joy_pitch_cvar ? fabsf( joy_pitch_cvar->value ) * y / 32767.0f : 0.0f );
+		}
 	}
 
 	// the only stick turns the view, right and down are positive
@@ -251,6 +348,11 @@ int Platform_JoyInit( void )
 	Cvar_RegisterVariable( &psp_joy_dz_max );
 	Cvar_RegisterVariable( &psp_joy_cv_power );
 	Cvar_RegisterVariable( &psp_joy_cv_expo );
+	Cvar_RegisterVariable( &psp_joy_speed_min );
+	Cvar_RegisterVariable( &psp_joy_aimscale );
+	Cvar_RegisterVariable( &psp_joy_ramp_time );
+	Cvar_RegisterVariable( &psp_joy_ramp_start );
+	Cmd_AddCommand( "psp_joy_trace", PSP_JoyTrace_f, "print the raw analog stick and the turn speed for some seconds (default 10)" );
 
 	sceCtrlSetSamplingCycle( 0 );
 	sceCtrlSetSamplingMode( PSP_CTRL_MODE_ANALOG );
