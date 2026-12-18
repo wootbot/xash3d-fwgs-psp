@@ -554,6 +554,7 @@ static struct
 	int next, first, num, maxclients, playernum;
 	qboolean valid;
 	int numphysent, numvisent, nummoveent;
+	uint build;	// counts the builds
 } solid;
 
 void CL_ResetSolidEntities( void )
@@ -591,6 +592,9 @@ void CL_SetSolidEntities( void )
 	clgame.pmove->numvisent = 1;
 	clgame.pmove->numphysent = 1;
 	clgame.pmove->nummoveent = 0;
+#if XASH_PSP
+	solid.build++;
+#endif
 
 	memset( clgame.pmove->physents, 0, sizeof( physent_t ));
 	memset( clgame.pmove->visents, 0, sizeof( physent_t ));
@@ -1422,7 +1426,10 @@ void CL_PredictMovement( qboolean repredicting )
 	CL_PushPMStates();
 	CL_SetSolidPlayers( cl.playernum );
 #if XASH_PSP
-	PM_BeginReachCache( clgame.pmove );
+	// the packet's physents are the last run's until they're built again, the players come after them
+	static uint reach_build;
+	PM_BeginReachCache( clgame.pmove, solid.build == reach_build && clgame.oldphyscount == solid.numphysent ? solid.numphysent : 0 );
+	reach_build = solid.build;
 #endif
 
 #if XASH_PSP

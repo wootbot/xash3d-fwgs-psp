@@ -391,27 +391,40 @@ absolute link boxes are kept in one small array (an infinite box for the ones
 that can't be culled), and so is the list of the physents that can have contents.
 Room for all of them: converted maps have hundreds of brush entities (mario_puzzle_tr_hla:
 ~245 in view: prediction took 4 ms a frame walking physent_t, 1.2 ms with the cache).
+The first `keep` physents are the same as at the last PM_BeginReachCache: their boxes
+stay (the packet's entities, built again only for a new packet: 64 physents on
+coldburn_hl were ~2.8 us each, twice a frame).
 */
 #define PM_REACH_MAX MAX_PHYSENTS
 static struct
 {
-	const playermove_t *pmove;
+	const playermove_t *pmove;	// while it's on
+	const playermove_t *built;	// what the boxes are of
 	int	num;
 	float	box[PM_REACH_MAX][6]; // mins, maxs
 	int	numcontents;
 	short	contents[PM_REACH_MAX];
 } pm_reach;
 
-void PM_BeginReachCache( const playermove_t *pmove )
+void PM_BeginReachCache( const playermove_t *pmove, int keep )
 {
 	if( pmove->numphysent > PM_REACH_MAX )
 	{
-		pm_reach.pmove = NULL;
+		pm_reach.pmove = pm_reach.built = NULL;
 		return;
 	}
 
-	pm_reach.numcontents = 0;
-	for( int i = 0; i < pmove->numphysent; i++ )
+	if( pm_reach.built != pmove )
+		keep = 0;
+	keep = bound( 0, keep, Q_min( pm_reach.num, pmove->numphysent ));
+
+	// in the order of the physents
+	int n = 0;
+	while( n < pm_reach.numcontents && pm_reach.contents[n] < keep )
+		n++;
+	pm_reach.numcontents = n;
+
+	for( int i = keep; i < pmove->numphysent; i++ )
 	{
 		const physent_t *pe = &pmove->physents[i];
 		float *box = pm_reach.box[i];
@@ -433,7 +446,7 @@ void PM_BeginReachCache( const playermove_t *pmove )
 			pm_reach.contents[pm_reach.numcontents++] = i;
 	}
 	pm_reach.num = pmove->numphysent;
-	pm_reach.pmove = pmove;
+	pm_reach.pmove = pm_reach.built = pmove;
 }
 
 void PM_EndReachCache( void )
