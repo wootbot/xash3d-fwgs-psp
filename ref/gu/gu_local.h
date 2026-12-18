@@ -51,6 +51,12 @@ GNU General Public License for more details.
 #include <malloc.h>
 #include "platform/psp/heap_psp.h"
 
+// where the renderer is, for the engine's watchdog: its slots 2 and 3 (PSP_STAGE_REF,
+// PSP_STAGE_WAIT in engine/platform/platform.h)
+extern const char * volatile psp_stage[];
+#define R_STAGE( name ) ( psp_stage[2] = ( name ))
+#define R_WAIT( name ) ( psp_stage[3] = ( name ))
+
 // any block may be in the map heap (heap_psp.c): frees and resizes find its heap
 #define free( p ) PSP_MemFree( p )
 #define realloc( p, size ) PSP_MemRealloc( p, size )

@@ -3988,10 +3988,18 @@ Host_ClientBegin
 
 ==================
 */
+#if XASH_PSP
+#define CL_STAGE( name ) PSP_STAGE_SET( PSP_STAGE_CLIENT, name ) // for the watchdog
+#else
+#define CL_STAGE( name )
+#endif
+
 void Host_ClientBegin( void )
 {
 	// exec console commands
+	CL_STAGE( "commands" );
 	Cbuf_Execute ();
+	CL_STAGE( "client state" );
 
 	// if client is not active, do nothing
 	if( !cls.initialized ) return;
@@ -4008,7 +4016,9 @@ void Host_ClientBegin( void )
 	// if running the server locally, make intentions now
 	if( SV_Active( )) CL_SendCommand ();
 
+	CL_STAGE( "steam broker" );
 	SteamBroker_Frame();
+	CL_STAGE( "-" );
 }
 
 /*
@@ -4026,14 +4036,17 @@ void Host_ClientFrame( void )
 
 	// if running the server remotely, send intentions now after
 	// the incoming messages have been read
+	CL_STAGE( "send command" );
 	if( !SV_Active( )) CL_SendCommand ();
 
+	CL_STAGE( "client dll frame" );
 	clgame.dllFuncs.pfnFrame( host.frametime );
 
 	// remember last received framenum
 	CL_SetLastUpdate ();
 
 	// read updates from server
+	CL_STAGE( "read packets" );
 	CL_ReadPackets ();
 
 #if XASH_PSP
@@ -4042,21 +4055,26 @@ void Host_ClientFrame( void )
 
 	// do prediction again in case we got
 	// a new portion updates from server
+	CL_STAGE( "prediction" );
 	CL_RedoPrediction ();
 
 	// update voice
+	CL_STAGE( "voice" );
 	Voice_Idle( host.frametime );
 
 	// emit visible entities
+	CL_STAGE( "emit entities" );
 	CL_EmitEntities ();
 
 #if XASH_PSP
 	// the rest of the draw lists for the Media Engine
+	CL_STAGE( "entities hook" );
 	if( cls.state == ca_active && cl.video_prepped && psp_entities_hook )
 		psp_entities_hook( true );
 #endif
 
 	// in case we lost connection
+	CL_STAGE( "resend, resources, cameras" );
 	CL_CheckForResend ();
 
 	// procssing resources on handle
@@ -4073,12 +4091,15 @@ void Host_ClientFrame( void )
 
 	// update the screen
 #if XASH_PSP
+	CL_STAGE( "cold models, ui images" );
 	Mod_LoadCold();
 	UI_PSPImages();
 #endif
+	CL_STAGE( "screen" );
 	SCR_UpdateScreen ();
 
 	// update audio
+	CL_STAGE( "sound" );
 #if XASH_PSP
 	if( !S_UpdatedEarly( ))
 #endif
@@ -4089,6 +4110,7 @@ void Host_ClientFrame( void )
 
 	// adjust client time
 	CL_AdjustClock ();
+	CL_STAGE( "-" );
 }
 
 //============================================================================

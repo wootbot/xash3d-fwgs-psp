@@ -234,17 +234,20 @@ void PSP_NetFrame( void );
 int PSP_NetPoolFree( void );
 void PSP_WatchdogLog( qboolean truncate, const char *fmt, ... );
 extern qboolean psp_nostdout;
-// where the main thread is, for the watchdog's stall report: [0] host frame
-// stage, [1] client frame stage, then a stack of nested sections
+// where the main thread is, for the watchdog's stall report: fixed slots for the host
+// frame, the client frame, the renderer and a wait, then a stack of nested sections
 #define PSP_STAGE_MAX 10
+enum { PSP_STAGE_HOST, PSP_STAGE_CLIENT, PSP_STAGE_REF, PSP_STAGE_WAIT, PSP_STAGE_FIXED };
 extern const char * volatile psp_stage[PSP_STAGE_MAX];
 extern volatile int psp_stage_depth;
+#define PSP_STAGE_SET( slot, name ) ( psp_stage[slot] = ( name ))
 #define PSP_STAGE_PUSH( name ) do { if( (unsigned)psp_stage_depth < PSP_STAGE_MAX ) psp_stage[psp_stage_depth] = name; psp_stage_depth++; } while( 0 )
 #define PSP_STAGE_POP() do { psp_stage_depth--; } while( 0 )
 #define PSP_STAGE( name, x ) do { PSP_STAGE_PUSH( name ); x; PSP_STAGE_POP(); } while( 0 )
 void PSP_NetRegisterCommands( void );
 void PSP_DbgConInit( void );
 void PSP_MeRegisterCommands( void );
+const char *PSP_MeDescribe( void );
 void PSP_MeShutdown( void );
 qboolean PSP_MeStart( void );
 qboolean PSP_MeActive( void );

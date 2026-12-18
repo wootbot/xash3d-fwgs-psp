@@ -289,6 +289,9 @@ void PSP_MeWaitFor( uint32_t ticket )
 	if( me_state <= 0 || !ticket || (int32_t)( me_ctl->done - ticket ) >= 0 )
 		return;
 
+	const char *stage = psp_stage[PSP_STAGE_WAIT];
+
+	PSP_STAGE_SET( PSP_STAGE_WAIT, "ME wait" );
 	t0 = sceKernelGetSystemTimeLow();
 	while( (int32_t)( me_ctl->done - ticket ) < 0 )
 	{
@@ -301,9 +304,22 @@ void PSP_MeWaitFor( uint32_t ticket )
 			Q_snprintf( me_status, sizeof( me_status ), "stopped answering (job %u, done %u)", (uint)me_ctl->req, (uint)me_ctl->done );
 			Con_Printf( S_ERROR "ME: %s\n", me_status );
 			me_state = -1;
-			return;
+			break;
 		}
 	}
+	PSP_STAGE_SET( PSP_STAGE_WAIT, stage );
+}
+
+// for the watchdog's stall report
+const char *PSP_MeDescribe( void )
+{
+	static char buf[96];
+
+	if( me_state <= 0 || !me_ctl )
+		return me_status;
+
+	Q_snprintf( buf, sizeof( buf ), "%s, job %u done %u", me_status, (uint)me_ctl->req, (uint)me_ctl->done );
+	return buf;
 }
 
 qboolean PSP_MeDone( uint32_t ticket )

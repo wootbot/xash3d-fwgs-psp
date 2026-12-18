@@ -171,6 +171,11 @@ uses MSYS2's (otherwise configure hangs), and `psp-cfw-sdk` (kubridge, systemctr
     offsets with `psp-addr2line -f -C -i -e <elf> 0x<offset>`: `build-psp/xash.elf` for `Xash3D`, the
     unstripped ELF of a game module for the others. The game runs on in a broken state: `psp_restart`
     it after the report. `psp_crashstatus` counts the faults, `psp_crashtest` makes one.
+  - **Hangs**: after 2 s without a frame a thread drops the main thread below the network stack, so
+    the watchdog's `STALL:` reports (stage of the frame, renderer step, wait) still get out. It also
+    writes every thread's state to `stall.log` on the stick after 15, 25 and 45 s: if the log goes
+    silent, fetch it after the restart (`tools/dbg/fetch.sh stall.log <out>`); the thread whose run
+    time grows between snapshots is the one spinning.
   - **Detect connects and spawns yourself** (the user only restarts the PSP after crashes): after a
     deploy or restart, poll `build-psp/dbgcon.log` for the map load (e.g. "SevenKewp data is
     up-to-date"), wait ~40 s with WATCHDOG frames advancing, then run the test (`cmd give ...`, rcon).

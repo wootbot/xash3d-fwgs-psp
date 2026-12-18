@@ -659,9 +659,16 @@ static qboolean Host_FilterTime( double time )
 Host_Frame
 =================
 */
+#if XASH_PSP
+#define HOST_STAGE( name ) PSP_STAGE_SET( PSP_STAGE_HOST, name ) // for the watchdog
+#else
+#define HOST_STAGE( name )
+#endif
+
 void Host_Frame( double time )
 {
 	// decide the simulation time
+	HOST_STAGE( "filter time" );
 	if( !Host_FilterTime( time ))
 		return;
 
@@ -670,13 +677,20 @@ void Host_Frame( double time )
 	if( host.framecount == 0 )
 		Con_DPrintf( "Time to first frame: %.3f seconds\n", t1 - host.starttime );
 
+	HOST_STAGE( "input" );
 	Host_InputFrame ();  // input frame
+	HOST_STAGE( "client begin" );
 	Host_ClientBegin (); // begin client
+	HOST_STAGE( "commands" );
 	Host_GetCommands (); // dedicated in
+	HOST_STAGE( "server" );
 	Host_ServerFrame (); // server frame
+	HOST_STAGE( "client" );
 	Host_ClientFrame (); // client frame
+	HOST_STAGE( "http" );
 	HTTP_Run();			 // both server and client
 	XRcon_Frame();
+	HOST_STAGE( "between frames" );
 
 	host.framecount++;
 	host.pureframetime = Platform_DoubleTime() - t1;

@@ -981,6 +981,7 @@ R_DrawEntitiesOnList
 static void R_DrawEntitiesOnList( void )
 {
 	tr.blend = 1.0f;
+	R_STAGE( "solid entities" );
 
 	// first draw solid entities
 	for( int i = 0; i < tr.draw_list->num_solid_entities && !FBitSet( RI.rvp.flags, RF_ONLY_CLIENTDRAW ); i++ )
@@ -1013,12 +1014,14 @@ static void R_DrawEntitiesOnList( void )
 	}
 
 #if XASH_PSP
+	R_STAGE( "ME brushes, ME studio models" );
 	R_DrawMeBrushes();
 	if( !FBitSet( RI.rvp.flags, RF_ONLY_CLIENTDRAW ))
 		R_StudioDrawMeModels();
 #endif
 
 	// quake-specific feature
+	R_STAGE( "alpha chains, sprites" );
 	R_DrawAlphaTextureChains();
 
 	// draw sprites seperately, because of alpha blending
@@ -1042,6 +1045,7 @@ static void R_DrawEntitiesOnList( void )
 	}
 
 
+	R_STAGE( "efx, normal triangles" );
 	if( !FBitSet( RI.rvp.flags, RF_ONLY_CLIENTDRAW ))
 	{
 		gEngfuncs.CL_DrawEFX( tr.frametime, false );
@@ -1060,6 +1064,7 @@ static void R_DrawEntitiesOnList( void )
 #endif
 
 	// then draw translucent entities
+	R_STAGE( "translucent entities" );
 	for( int i = 0; i < tr.draw_list->num_trans_entities && !FBitSet( RI.rvp.flags, RF_ONLY_CLIENTDRAW ); i++ )
 	{
 		RI.currententity = tr.draw_list->trans_entities[i];
@@ -1107,6 +1112,7 @@ static void R_DrawEntitiesOnList( void )
 	}
 
 
+	R_STAGE( "transparent triangles, efx" );
 	if( FBitSet( RI.rvp.flags, RF_DRAW_WORLD ))
 	{
 		sceGuTexFunc( GU_TFX_MODULATE, GU_TCC_RGBA );
@@ -1122,6 +1128,7 @@ static void R_DrawEntitiesOnList( void )
 	}
 
 	sceGuDisable( GU_BLEND );	// Trinity Render issues
+	R_STAGE( "viewmodel" );
 	R_StudioPreCullEnd();
 
 	if( !FBitSet( RI.rvp.flags, RF_ONLY_CLIENTDRAW ) && !viewmodel_drawn )
@@ -1149,6 +1156,7 @@ void R_RenderScene( void )
 	// begin a new frame
 	tr.framecount++;
 
+	R_STAGE( "scene setup" );
 #if XASH_PSP
 	GU_WorldSurfsNewFrame();
 #endif
@@ -1164,10 +1172,12 @@ void R_RenderScene( void )
 
 	R_CheckGLFog();
 #if XASH_PSP
+	R_STAGE( "place textures, ME world" );
 	GL_PlaceTextures();
 	if( r_drawworld.value )
 		R_MeWorldBegin();
 #endif
+	R_STAGE( "viewmodel events, prepare entities" );
 	if( viewmodel_events )
 	{
 		R_RunViewmodelEvents();
@@ -1187,9 +1197,11 @@ void R_RenderScene( void )
 		}
 
 		tr.blend = 1.0f;
+		R_STAGE( "studio models first" );
 		R_DrawStudioModelsFirst();
 	}
 
+	R_STAGE( "world" );
 	if( r_drawworld.value )
 #endif
 	R_DrawWorld();
@@ -1200,10 +1212,12 @@ void R_RenderScene( void )
 
 	R_DrawEntitiesOnList();
 
+	R_STAGE( "water" );
 #if XASH_PSP
 	if( r_drawworld.value )
 #endif
 	R_DrawWaterSurfaces();
+	R_STAGE( "2D" );
 }
 
 void R_GammaChanged( qboolean do_reset_gamma )
@@ -1236,6 +1250,7 @@ qboolean gu_inframe; // between R_BeginFrame and R_EndFrame: R_PSPTrimPolygons w
 
 void R_BeginFrame( qboolean clearScene )
 {
+	R_STAGE( "begin frame" );
 #if XASH_PSP
 	gu_inframe = true;
 	GL_MeFinishAll(); // the map's textures (GL_MeCompress)
@@ -1253,6 +1268,7 @@ void R_BeginFrame( qboolean clearScene )
 
 	R_Set2DMode( true );
 	gEngfuncs.CL_ExtraUpdate ();
+	R_STAGE( "2D" );
 }
 
 /*
@@ -1341,6 +1357,7 @@ R_EndFrame
 */
 void R_EndFrame( void )
 {
+	R_STAGE( "end frame" );
 
 	// flush any remaining 2D bits
 	R_Set2DMode( false );
@@ -1371,14 +1388,18 @@ void R_EndFrame( void )
 	else sceGuFinishId( gl_vsync->value ? 2 : guRender.vert_frame & 1 );
 	guRender.frame_pending = true;
 	gu_inframe = false;
+	R_STAGE( "-" );
 }
 
 static void R_SyncList( int id )
 {
 	if( id >= 0 )
 	{
+		R_WAIT( "ME settle" );
 		R_StudioMeSync( id ); // it may wait for the ME
+		R_WAIT( "GE list sync" );
 		sceGeListSync( id, 0 );
+		R_WAIT( "-" );
 	}
 }
 
@@ -1422,7 +1443,9 @@ static void R_NextFrame( void )
 	}
 
 	psp_vid_nowait = guRender.fifo;
+	R_WAIT( "swap buffers" );
 	gEngfuncs.GL_SwapBuffers(); // vsync, unless the queue's thread shows the frames
+	R_WAIT( "-" );
 	if( gl_vsync->value && !guRender.fifo )
 	{
 		sceDisplaySetFrameBuf( guRender.draw_buffer, guRender.buffer_width, guRender.buffer_format, PSP_DISPLAY_SETBUF_IMMEDIATE );

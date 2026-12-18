@@ -192,8 +192,10 @@ qboolean GU_FifoReady( void )
 void GU_FifoSubmit( int id )
 {
 	// the finish interrupt of the list before last with this id is over (R_SyncList)
+	R_WAIT( "fifo submit" );
 	for( int i = 0; gu_fifo.inflight[id] >= 0 && i < 1000; i++ )
 		sceKernelDelayThread( 50 );
+	R_WAIT( "-" );
 
 	gu_fifo.inflight[id] = GU_FifoIndex( guRender.draw_buffer );
 }
@@ -222,8 +224,12 @@ void *GU_FifoNextBuffer( void )
 		for( int i = 0; i < 3; i++ )
 		{
 			if( !FBitSet( used, BIT( i )))
+			{
+				R_WAIT( "-" );
 				return guRender.fb[i];
+			}
 		}
+		R_WAIT( "free framebuffer" );
 
 		// a lost finish interrupt would wait forever
 		if( tries > 30 )

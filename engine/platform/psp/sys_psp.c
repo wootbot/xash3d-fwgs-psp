@@ -99,10 +99,11 @@ static void PSP_SetupCallbacks( void )
 PSP_WatchdogThread
 
 a main thread spinning without ever blocking starves every lower priority
-thread, PSPLink's shell included, and looks like a hard freeze. If frames stop
-for a while, drop the main thread to the lowest priority so PSPLink can
-answer again (thctx <main uid> shows where it is stuck); restore it once
-frames come back (long map loads trigger this too, harmlessly)
+thread, PSPLink's shell and the network stack included, and looks like a hard
+freeze. If frames stop for a while, PSP_DemoteThread drops the main thread to
+the lowest priority so PSPLink and the Wi-Fi console can answer again (thctx
+<main uid> shows where it is stuck), and restores it once frames come back
+(long map loads trigger this too, harmlessly)
 ===========
 */
 #define PSP_WATCHDOG_SECONDS 15
@@ -172,8 +173,8 @@ static void PSP_CheckMainStack( void )
 	}
 }
 
-const char * volatile psp_stage[PSP_STAGE_MAX] = { "-", "-" };
-volatile int psp_stage_depth = 2; // [0] host stage and [1] client stage are always there
+const char * volatile psp_stage[PSP_STAGE_MAX] = { "-", "-", "-", "-" };
+volatile int psp_stage_depth = PSP_STAGE_FIXED; // the fixed slots are always there
 
 // what the stuck main thread is doing: the engine stages it entered last and its kernel
 // state (waiting on what, or running: then the run clocks keep growing between reports)
@@ -195,16 +196,125 @@ static void PSP_WatchdogReportStall( void )
 		return;
 	}
 
-	PSP_WatchdogLog( false, "STALL: stage %s (depth %d) | status 0x%x wait type %d id 0x%x prio %d run clocks %u ms, preempted intr %u thread %u, release %u\n",
+	PSP_WatchdogLog( false, "STALL: stage %s (depth %d) | status 0x%x wait type %d id 0x%x prio %d run clocks %u ms, preempted intr %u thread %u, release %u | ME %s\n",
 		stages, depth, info.status, info.waitType, (uint)info.waitId, info.currentPriority,
-		(uint)( info.runClocks.low / 1000 ), info.intrPreemptCount, info.threadPreemptCount, info.releaseCount );
+		(uint)( info.runClocks.low / 1000 ), info.intrPreemptCount, info.threadPreemptCount, info.releaseCount, PSP_MeDescribe( ));
+}
+
+/*
+===========
+PSP_DemoteThread
+
+the main thread below everything else after 2 s without a frame. Not in the
+watchdog: the network stack's threads run below the main thread, so one that
+spins starves them, and the watchdog's next sendto or sceNetGetMallocStat
+waits for them forever (the kz_lain freezes: no stall report, the sound
+thread looping the mix buffer). This one waits for nothing else
+===========
+*/
+static volatile qboolean psp_main_demoted;
+static int psp_demote_result;
+static char psp_stall_path[288];
+
+// below the network stack (0x27-0x30) and everything else; user threads go down to 0x77
+#define PSP_DEMOTED_PRIO 0x70
+
+// stall.log next to the game, kept across runs (up to 64 KB). sceIo, not libc: no lock
+// the stuck thread could hold
+static void PSP_StallWrite( const char *buf, int len )
+{
+	SceUID fd = sceIoOpen( psp_stall_path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777 );
+
+	if( fd < 0 )
+		return;
+
+	if( sceIoLseek32( fd, 0, PSP_SEEK_END ) > 64 * 1024 )
+	{
+		sceIoClose( fd );
+		if(( fd = sceIoOpen( psp_stall_path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777 )) < 0 )
+			return;
+	}
+
+	sceIoWrite( fd, buf, len );
+	sceIoClose( fd );
+}
+
+// every thread's state: a thread that spins is running or ready, and its run clocks
+// grow by the time between two of these
+static void PSP_StallSnapshot( int still_ms )
+{
+	static SceUID ids[64];
+	static SceKernelThreadInfo info;
+	static char buf[4096];
+	const int size = sizeof( buf ) - 160; // room for one more line
+	int count = 0, len;
+
+	len = Q_snprintf( buf, sizeof( buf ), "STALL %d ms without a frame (frame %d, time %u ms): stage",
+		still_ms, host.framecount, (uint)( sceKernelGetSystemTimeWide() / 1000 ));
+	for( int i = 0; i < psp_stage_depth && i < PSP_STAGE_MAX && len < size; i++ )
+		len += Q_snprintf( buf + len, sizeof( buf ) - len, "%s %s", i ? " >" : "", psp_stage[i] ? psp_stage[i] : "?" );
+	if( len < size )
+		len += Q_snprintf( buf + len, sizeof( buf ) - len, " | ME %s | demoted %d (0x%08x)\n", PSP_MeDescribe( ), psp_main_demoted, psp_demote_result );
+
+	if( sceKernelGetThreadmanIdList( SCE_KERNEL_TMID_Thread, ids, ARRAYSIZE( ids ), &count ) < 0 )
+		count = 0;
+
+	for( int i = 0; i < count && i < (int)ARRAYSIZE( ids ) && len < size; i++ )
+	{
+		memset( &info, 0, sizeof( info ));
+		info.size = sizeof( info );
+		if( sceKernelReferThreadStatus( ids[i], &info ) < 0 )
+			continue;
+
+		const uint64_t run = ((uint64_t)info.runClocks.hi << 32 ) | info.runClocks.low;
+
+		len += Q_snprintf( buf + len, sizeof( buf ) - len, "  %-24.24s 0x%08x status 0x%02x prio 0x%02x (0x%02x) wait %d id 0x%08x run %u ms, preempted intr %u thread %u%s\n",
+			info.name, (uint)ids[i], info.status, info.currentPriority, info.initPriority, info.waitType, (uint)info.waitId,
+			(uint)( run / 1000 ), info.intrPreemptCount, info.threadPreemptCount, ids[i] == psp_main_thread ? " (main)" : "" );
+	}
+
+	PSP_StallWrite( buf, Q_min( len, (int)sizeof( buf ) - 1 ));
+}
+
+static int PSP_DemoteThread( SceSize args, void *argp )
+{
+	int last = -1, still = 0;
+
+	while( 1 )
+	{
+		sceKernelDelayThread( 250 * 1000 );
+
+		if( host.framecount != last )
+		{
+			last = host.framecount;
+			still = 0;
+			if( psp_main_demoted )
+			{
+				sceKernelChangeThreadPriority( psp_main_thread, 0x20 );
+				psp_main_demoted = false;
+			}
+			continue;
+		}
+
+		if( ++still == 8 && !psp_main_demoted )
+		{
+			psp_demote_result = sceKernelChangeThreadPriority( psp_main_thread, PSP_DEMOTED_PRIO );
+			psp_main_demoted = true;
+		}
+
+		// the threads into stall.log after 15, 25 and 45 s: which one spins, if the
+		// watchdog's report can't go out (it may wait for the network stack forever)
+		if( still == 60 || still == 100 || still == 180 )
+			PSP_StallSnapshot( still * 250 );
+	}
+
+	return 0;
 }
 
 static void PSP_CrashCheck( void );
 static int PSP_WatchdogThread( SceSize args, void *argp )
 {
 	int last = -1, still = 0, seconds = 0;
-	qboolean demoted = false;
 
 	while( 1 )
 	{
@@ -229,24 +339,16 @@ static int PSP_WatchdogThread( SceSize args, void *argp )
 		if( host.framecount != last )
 		{
 			last = host.framecount;
-			still = 0;
-
-			if( demoted )
-			{
-				sceKernelChangeThreadPriority( psp_main_thread, 0x20 );
+			if( still >= PSP_WATCHDOG_SECONDS )
 				PSP_WatchdogLog( false, "WATCHDOG: frames again, main thread priority restored\n" );
-				demoted = false;
-			}
+			still = 0;
 			continue;
 		}
 
-		if( ++still == PSP_WATCHDOG_SECONDS && !demoted )
+		if( ++still == PSP_WATCHDOG_SECONDS )
 		{
-			// demote first: printf can block on the stdio lock or the USB link
-			sceKernelChangeThreadPriority( psp_main_thread, 0x7e );
-			demoted = true;
-			PSP_WatchdogLog( false, "WATCHDOG: no frame for %d s (frame %d), main thread 0x%08x demoted\n",
-				PSP_WATCHDOG_SECONDS, last, (uint)psp_main_thread );
+			PSP_WatchdogLog( false, "WATCHDOG: no frame for %d s (frame %d), main thread 0x%08x %s\n",
+				PSP_WATCHDOG_SECONDS, last, (uint)psp_main_thread, psp_main_demoted ? "demoted" : "not demoted" );
 		}
 
 		if( still >= PSP_WATCHDOG_SECONDS && ( still - PSP_WATCHDOG_SECONDS ) % 10 == 0 )
@@ -265,6 +367,14 @@ static void PSP_StartWatchdog( void )
 
 	int thid = sceKernelCreateThread( "xash_watchdog", PSP_WatchdogThread, 0x12, 0x8000, 0, NULL ); // vsnprintf + open() need a few KB each
 
+	if( thid >= 0 )
+		sceKernelStartThread( thid, 0, NULL );
+
+	if( !getcwd( psp_stall_path, sizeof( psp_stall_path ) - 16 ))
+		Q_strncpy( psp_stall_path, "ms0:/PSP/GAME/Xash3D", sizeof( psp_stall_path ));
+	Q_strncat( psp_stall_path, "/stall.log", sizeof( psp_stall_path ));
+
+	thid = sceKernelCreateThread( "xash_demote", PSP_DemoteThread, 0x11, 0x2000, 0, NULL ); // Q_snprintf
 	if( thid >= 0 )
 		sceKernelStartThread( thid, 0, NULL );
 }

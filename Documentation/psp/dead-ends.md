@@ -78,6 +78,12 @@ The full chronological log up to 2026-12-17 is `Documentation/psp/progress-log.m
 - Module unload with the default `module_stop` stack fails with SCE_KERNEL_ERROR_NO_MEMORY when
   kernel memory is short: give it 16 KB.
 - PSPLink freezes are the USB link dying with Wi-Fi up (see CLAUDE.md).
+- A main thread that spins starves the network stack's threads (0x27-0x30, below it): the Wi-Fi
+  console goes silent, the watchdog's next `sendto` never leaves, the sound loops the mix buffer.
+  It looks like a hard freeze. `sceKernelChangeThreadPriority` to 0x7e fails: user threads go
+  down to 0x77 (the old watchdog demotion never worked).
+- A surface chained twice into the world chains (`R_WorldSurfChain`) links to itself: drawing the
+  chain never ends. A brush model at several origins can bring a surface twice.
 
 ## Still unexplained
 
