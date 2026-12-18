@@ -3198,7 +3198,7 @@ void R_StudioMeSceneCleared( void )
 static qboolean R_StudioMeDrawAllowed( void )
 {
 	return r_studio_me_draw.value && r_studio_ge.value && r_studio_geplan.value && r_studio_ge_hwlight.value
-		&& r_studio_ge_elights.value && !glState.isFogEnabled && !r_lightmap->value && !r_fullbright->value && !r_shadows.value
+		&& r_studio_ge_elights.value && !r_lightmap->value && !r_fullbright->value && !r_shadows.value
 		&& r_drawentities->value == 1.0f;
 }
 
@@ -5678,6 +5678,19 @@ CVAR_DEFINE_AUTO( r_studio_ge, "1", 0, "draw studio models with GE skinning and 
 #define GE_CACHE_SIZE	512	// submodels
 
 #define GE_CMD( cmd, arg )	((( cmd ) << 24 ) | (( arg ) & 0xffffff ))
+
+/*
+fog with the two pass lighting (a skin pass, then the light ramp multiplied
+in): the skin pass fogs towards the fog colour and the light pass towards
+white, so far away the product is the fog colour as well. Before the skin
+pass, before the light pass and after the last one (FC: the fog colour)
+*/
+static uint *R_StudioGEFogColor( uint *p, qboolean lightpass )
+{
+	if( glState.isFogEnabled )
+		*p++ = GE_CMD( 0xCF, lightpass ? 0xffffff : glState.fogColor );
+	return p;
+}
 #define GE_UNSUPPORTED_FLAGS	( STUDIO_NF_FULLBRIGHT|STUDIO_NF_ADDITIVE|STUDIO_NF_UV_COORDS )
 
 typedef struct
@@ -7971,11 +7984,14 @@ static void R_StudioGEDrawMesh( const gemesh_t *gmesh, const mstudiotexture_t *p
 		p = R_StudioGEBones( p, b, RI.rvp.vieworigin );
 		if( chrome )
 			p = R_StudioGEChromeMatrix( p, b, ptex );
+		p = R_StudioGEFogColor( p, false );
 		p = R_StudioGECall( p, skinblock );
 		p = R_StudioGECall( p, b->cmds );
+		p = R_StudioGEFogColor( p, true );
 		p = R_StudioGECall( p, lightblock );
 		p = R_StudioGECall( p, b->cmds );
 	}
+	p = R_StudioGEFogColor( p, false );
 	extGuCmdEnd( p );
 	ge_last_skinblock = skinblock;
 }
@@ -7994,11 +8010,14 @@ static void R_StudioGEDrawMerged( const gemergegroup_t *g, const uint *ramp )
 		const gebatch_t *b = &g->batches[i];
 
 		p = R_StudioGEBones( p, b, RI.rvp.vieworigin );
+		p = R_StudioGEFogColor( p, false );
 		p = R_StudioGECall( p, skinblock );
 		p = R_StudioGECall( p, b->cmds );
+		p = R_StudioGEFogColor( p, true );
 		p = R_StudioGECall( p, lightblock );
 		p = R_StudioGECall( p, b->cmds );
 	}
+	p = R_StudioGEFogColor( p, false );
 	extGuCmdEnd( p );
 	ge_last_skinblock = skinblock;
 }
@@ -8110,7 +8129,7 @@ static qboolean R_StudioGEAllowed( void )
 		return false;
 	if( g_studio.rendermode != kRenderNormal || RI.currententity->curstate.renderfx == kRenderFxGlowShell )
 		return false;
-	if( glState.isFogEnabled || r_lightmap->value || r_fullbright->value )
+	if( r_lightmap->value || r_fullbright->value )
 		return false;
 	if( FBitSet( m_pStudioHeader->flags, STUDIO_HAS_BONEWEIGHTS ))
 		return false;
@@ -8561,11 +8580,14 @@ static qboolean R_StudioGEDrawPlan( gemodel_t *gm, int skin, const mstudiotextur
 			p = R_StudioGEBones( p, b, RI.rvp.vieworigin );
 			if( it->chrome )
 				p = R_StudioGEChromeMatrix( p, b, it->ptex );
+			p = R_StudioGEFogColor( p, false );
 			p = R_StudioGECall( p, skinblock );
 			p = R_StudioGECall( p, b->cmds );
+			p = R_StudioGEFogColor( p, true );
 			p = R_StudioGECall( p, lightblock );
 			p = R_StudioGECall( p, b->cmds );
 		}
+		p = R_StudioGEFogColor( p, false );
 		extGuCmdEnd( p );
 	}
 
@@ -10412,11 +10434,18 @@ typedef struct
 	vec3_t		rec_attachment[4];
 	int		rec_polys;
 	uint		rec_texgen;	// gl_texgen it was recorded in: the skin blocks have the textures' addresses
+	uint		rec_fog;		// R_StudioPropFog it was recorded with: the commands set the fog colour
 	short		rec_tex[PROP_MAXITEMS];	// touched when it's drawn, or they'd leave VRAM while in use
 	int		rec_numtex;
 } propcache_t;
 
 static propcache_t r_propcache[PROP_SLOTS];
+
+// the fog colour R_StudioGEFogColor writes, 0 without fog
+static uint R_StudioPropFog( void )
+{
+	return glState.isFogEnabled ? ( glState.fogColor & 0xffffff ) | 0x1000000 : 0;
+}
 
 // the slot of this entity if it may be cached at all; *hit when its state is still good
 static propcache_t *R_StudioPropCache( cl_entity_t *e, qboolean *hit )
@@ -10657,12 +10686,12 @@ static void R_StudioPropRecordCommands( propcache_t *pc, cl_entity_t *e )
 		}
 	}
 
-	// the ramp, two light blocks, then per batch its bones and four calls, and a RET
-	uint need = GE_RAMP_SIZE + 2 * PROP_LIGHTBLOCK_MAX + 1;
+	// the ramp, two light blocks, then per batch its bones, four calls and two fog colours, a fog colour and a RET
+	uint need = GE_RAMP_SIZE + 2 * PROP_LIGHTBLOCK_MAX + 2;
 	for( int i = 0; i < numitems; i++ )
 	{
 		for( int k = 0; k < items[i].numbatches; k++ )
-			need += items[i].batches[k].numbones * 13 + 8;
+			need += items[i].batches[k].numbones * 13 + 10;
 	}
 
 	if( need > pc->rec_cap )
@@ -10707,13 +10736,16 @@ static void R_StudioPropRecordCommands( propcache_t *pc, cl_entity_t *e )
 			const gebatch_t *b = &it->batches[k];
 
 			p = R_StudioGEBones( p, b, origin );
+			p = R_StudioGEFogColor( p, false );
 			p = R_StudioGECall( p, it->skin );
 			p = R_StudioGECall( p, b->cmds );
+			p = R_StudioGEFogColor( p, true );
 			p = R_StudioGECall( p, light[it->flat] );
 			p = R_StudioGECall( p, b->cmds );
 		}
 		pc->rec_lastskin = it->skin;
 	}
+	p = R_StudioGEFogColor( p, false );
 	*p++ = GE_CMD( 0x0B, 0 ); // RET
 	sceKernelDcacheWritebackRange( pc->rec, ( p - pc->rec ) * sizeof( uint ));
 
@@ -10728,6 +10760,7 @@ static void R_StudioPropRecordCommands( propcache_t *pc, cl_entity_t *e )
 	pc->rec_polys = polys;
 	pc->rec_time = pc->time;
 	pc->rec_texgen = gl_texgen;
+	pc->rec_fog = R_StudioPropFog();
 	pc->rec_gen = ge_rec_gen;
 }
 
@@ -10804,7 +10837,7 @@ static propcache_t *R_StudioPropRecorded( const cl_entity_t *e )
 		return NULL;
 	if( e->curstate.movetype == MOVETYPE_FOLLOW || e->curstate.renderfx != kRenderFxNone || e->curstate.rendermode != kRenderNormal )
 		return NULL;
-	if( glState.isFogEnabled || r_lightmap->value || r_fullbright->value || !r_studio_ge.value || r_drawentities->value != 1 || !r_studio_builtin_renderer.value || !FBitSet( RI.rvp.flags, RF_DRAW_WORLD ))
+	if( pc->rec_fog != R_StudioPropFog() || r_lightmap->value || r_fullbright->value || !r_studio_ge.value || r_drawentities->value != 1 || !r_studio_builtin_renderer.value || !FBitSet( RI.rvp.flags, RF_DRAW_WORLD ))
 		return NULL;
 
 	return pc;
@@ -11482,10 +11515,17 @@ void R_StudioDrawMeModel( cl_entity_t *e )
 	if( i < r_mebones.job.numsolid || !r_mebones.job.items[i].draw )
 		return;
 
+	const qboolean add = r_mebones.job.items[i].mode == MEMODE_ADD;
+
+	// no fog on additive ones, as R_StudioSetRenderMode
+	if( add )
+		R_AllowFog( false );
 	R_StudioMeOpen( r_mebones.job.items[i].mode );
 	extGuCmdEnd( R_StudioGECall( extGuCmdBegin(), R_MeGate( &r_mebones.job, i )));
 	ge_last_skinblock = R_StudioMeLastSkin( &r_mebones.job.items[i] );
 	R_StudioMeClose();
+	if( add )
+		R_AllowFog( true );
 }
 
 /*
