@@ -1257,6 +1257,9 @@ rawchan_t *S_FindRawChannel( int entnum, qboolean create )
 	int best_time = 0x7fffffff;
 	int best = -1;
 	int free = -1;
+#if XASH_PSP
+	int voices = 0, voice_time = 0x7fffffff, voice = -1;
+#endif
 
 	for( int i = 0; i < snd.max_raw_channels; i++ )
 	{
@@ -1280,6 +1283,17 @@ rawchan_t *S_FindRawChannel( int entnum, qboolean create )
 				best = i;
 				best_time = time;
 			}
+#if XASH_PSP
+			if( ch->entnum > 0 )
+			{
+				voices++;
+				if( time < voice_time )
+				{
+					voice = i;
+					voice_time = time;
+				}
+			}
+#endif
 		}
 	}
 
@@ -1288,6 +1302,17 @@ rawchan_t *S_FindRawChannel( int entnum, qboolean create )
 
 	if( free >= 0 )
 		best = free;
+
+#if XASH_PSP
+	// chatsounds of a few players at once filled the session heap: take the buffer
+	// of one that is silent by now, or don't play this one
+	if( entnum > 0 && voices >= S_RAW_SOUND_MAX_VOICES )
+	{
+		if( voice_time >= 0 )
+			return NULL;
+		best = voice;
+	}
+#endif
 
 	if( best < 0 )
 		return NULL; // no free slots

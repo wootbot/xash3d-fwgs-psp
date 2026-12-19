@@ -40,7 +40,12 @@ extern poolhandle_t sndpool;
 extern size_t vox_kept_bytes; // s_vox.c
 #endif
 
+#if XASH_PSP
+#define S_RAW_SOUND_IDLE_SEC         2  // 128 KB each
+#define S_RAW_SOUND_MAX_VOICES       4  // speaking at once, more aren't heard
+#else
 #define S_RAW_SOUND_IDLE_SEC         10 // time interval for idling raw sound before it's freed
+#endif
 #define S_RAW_SOUND_BACKGROUNDTRACK  -2
 #define S_RAW_SOUND_SOUNDTRACK       -1
 #define S_RAW_SAMPLES_PRECISION_BITS 14

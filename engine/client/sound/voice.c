@@ -980,6 +980,12 @@ static void Voice_StartChannel( uint samples, byte *data, int entnum )
 			return;
 	}
 
+#if XASH_PSP
+	// too many speak at once or no memory: not heard, so no icon either
+	if( !S_FindRawChannel( entnum, true ))
+		return;
+#endif
+
 	SND_ForceInitMouth( entnum );
 	S_RawEntSamples( entnum, samples, voice.samplerate, voice.width, VOICE_PCM_CHANNELS, data, bound( 0, 255 * voice_scale.value, 255 * 16 ), ATTN_NONE );
 	Voice_Status( entnum, true );
