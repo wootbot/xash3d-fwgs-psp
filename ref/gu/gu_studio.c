@@ -161,6 +161,13 @@ static studiohdr_t *m_pStudioHeader;
 static float m_flGaitMovement;
 static int g_nTopColor, g_nBottomColor;	// remap colors
 static int g_nFaceFlags, g_nForceFaceFlags;
+#if XASH_PSP
+// the submodel R_StudioDrawPoints last transformed the vertices of, and if
+// a glow shell's pass may take them: R_StudioRenderModel draws it right after
+// the base pass, with the same bones
+static const mstudiomodel_t *r_verts_submodel;
+static qboolean r_shell_reuse;
+#endif
 
 /*
 ====================
@@ -170,7 +177,7 @@ R_StudioInit
 */
 #if XASH_PSP
 static void R_StudioMeEarly( qboolean complete );
-static convar_t r_studio_lod, r_studio_lod_px, r_studio_me, r_studio_me_draw, r_studio_me_players, r_studio_precull, r_studio_ge_elights, r_studio_minpixels, r_studio_minpixels_small, r_studio_propcache, r_studio_proplist, r_studio_geplan, r_studio_atlas, r_studio_ge_hwlight;
+static convar_t r_studio_lod, r_studio_lod_px, r_studio_me, r_studio_me_draw, r_studio_me_players, r_studio_precull, r_studio_ge_elights, r_studio_minpixels, r_studio_minpixels_small, r_studio_propcache, r_studio_proplist, r_studio_geplan, r_studio_atlas, r_studio_ge_hwlight, r_studio_ge_add;
 #endif
 
 void R_StudioInit( void )
@@ -187,6 +194,7 @@ void R_StudioInit( void )
 	gEngfuncs.Cvar_RegisterVariable( &r_studio_client_viewmodel );
 	gEngfuncs.Cvar_RegisterVariable( &r_studio_ge_hwlight );
 	gEngfuncs.Cvar_RegisterVariable( &r_studio_ge_elights );
+	gEngfuncs.Cvar_RegisterVariable( &r_studio_ge_add );
 	gEngfuncs.Cvar_RegisterVariable( &r_studio_atlas );
 #if XASH_PSP
 	gEngfuncs.Cvar_RegisterVariable( &r_studio_minpixels );
@@ -4166,16 +4174,9 @@ StudioBuildNormalTable
 NOTE: m_pSubModel must be set
 ====================
 */
-static void R_StudioBuildNormalTable( void )
+// the normal of each vertex of the submodel, for its chrome
+static void R_StudioFillNormalTable( void )
 {
-	cl_entity_t	*e = RI.currententity;
-
-	Assert( m_pSubModel != NULL );
-
-	// reset chrome cache
-	for( int i = 0; i < m_pStudioHeader->numbones; i++ )
-		g_studio.chromeage[i] = 0;
-
 	for( int i = 0; i < m_pSubModel->numverts; i++ )
 		g_studio.normaltable[i] = -1;
 
@@ -4196,14 +4197,56 @@ static void R_StudioBuildNormalTable( void )
 			}
 		}
 	}
+}
 
-	g_studio.chrome_origin[0] = cos( r_glowshellfreq->value * g_studio.time ) * 4000.0f;
-	g_studio.chrome_origin[1] = sin( r_glowshellfreq->value * g_studio.time ) * 4000.0f;
-	g_studio.chrome_origin[2] = cos( r_glowshellfreq->value * g_studio.time * 0.33f ) * 4000.0f;
+// the point a glow shell's chrome looks from, circling the map
+static void R_StudioGlowShellOrigin( cl_entity_t *e )
+{
+	// three double sines are ~70 us on the PSP: once for the time
+	static double origin_time = -1.0;
+	static float origin_freq;
+	static vec3_t origin;
+
+	if( origin_time != g_studio.time || origin_freq != r_glowshellfreq->value )
+	{
+		origin_time = g_studio.time;
+		origin_freq = r_glowshellfreq->value;
+		origin[0] = cos( r_glowshellfreq->value * g_studio.time ) * 4000.0f;
+		origin[1] = sin( r_glowshellfreq->value * g_studio.time ) * 4000.0f;
+		origin[2] = cos( r_glowshellfreq->value * g_studio.time * 0.33f ) * 4000.0f;
+	}
+	VectorCopy( origin, g_studio.chrome_origin );
 
 	if( e->curstate.rendercolor.r || e->curstate.rendercolor.g || e->curstate.rendercolor.b )
 		TriColor4ub( e->curstate.rendercolor.r, e->curstate.rendercolor.g, e->curstate.rendercolor.b, 255 );
 	else TriColor4ub( 255, 255, 255, 255 );
+}
+
+static void R_StudioBuildNormalTable( void )
+{
+	cl_entity_t	*e = RI.currententity;
+
+	Assert( m_pSubModel != NULL );
+
+	// reset chrome cache
+	for( int i = 0; i < m_pStudioHeader->numbones; i++ )
+		g_studio.chromeage[i] = 0;
+
+	// the table only depends on the submodel: kept for the frame, for the next
+	// entities with it (a glowing monster times their number, ~0.27 ms each)
+	static const mstudiomodel_t *table_model;
+	static const studiohdr_t *table_hdr;
+	static int table_frame;
+
+	if( table_model != m_pSubModel || table_hdr != m_pStudioHeader || table_frame != tr.realframecount )
+	{
+		table_model = m_pSubModel;
+		table_hdr = m_pStudioHeader;
+		table_frame = tr.realframecount;
+		R_StudioFillNormalTable();
+	}
+
+	R_StudioGlowShellOrigin( e );
 }
 
 /*
@@ -5747,6 +5790,9 @@ typedef struct
 	gemesh_t		*meshes;
 	gemerge_t		*merges;	// R_StudioGEGetMerge, by skin family
 	struct geplan_s	*plans;		// R_StudioGEDrawPlan, by skin family
+	gemesh_t		*shellmeshes;	// a glow shell's (R_StudioGEShellBatches), NULL: not built
+	float		shellscale;	// the one they were built for
+	qboolean		shellfailed;
 	void		**blocks;		// batch memory, freed with the model
 	int		numblocks;
 	size_t		bytes;		// its blocks (gu_meminfo)
@@ -5777,6 +5823,12 @@ static void R_StudioGEFreeModel( gemodel_t *gm )
 		free( gm->blocks[i] );
 	for( int i = 0; i < gm->nummesh; i++ )
 		free( gm->meshes[i].batches );
+	if( gm->shellmeshes )
+	{
+		for( int i = 0; i < gm->nummesh; i++ )
+			free( gm->shellmeshes[i].batches );
+		free( gm->shellmeshes );
+	}
 	while( gm->merges )
 	{
 		gemerge_t *m = gm->merges;
@@ -5861,6 +5913,9 @@ static int R_StudioGEUnitBones( const geunit_t *u, const byte *pvertbone, byte *
 	}
 	return n;
 }
+
+// != NULL: the normal of each vertex (a glow shell's), not each strip vertex's own
+static const vec3_t *ge_build_vertnorms;
 
 /*
 ===============
@@ -5947,8 +6002,9 @@ static qboolean R_StudioGEBuildBatch( gemodel_t *gm, gebatch_t *batch, const geu
 				((short *)( v + off_t ))[0] = t[2];
 				((short *)( v + off_t ))[1] = t[3];
 			}
+			const float *n = ge_build_vertnorms ? ge_build_vertnorms[t[0]] : pstudionorms[t[1]];
 			for( int c = 0; c < 3; c++ )
-				((signed char *)( v + off_n ))[c] = (signed char)bound( -127, (int)roundf( pstudionorms[t[1]][c] * 127.0f ), 127 );
+				((signed char *)( v + off_n ))[c] = (signed char)bound( -127, (int)roundf( n[c] * 127.0f ), 127 );
 			memcpy( v + off_p, pstudioverts[t[0]], 12 );
 		}
 	}
@@ -7933,26 +7989,20 @@ the texture matrix of a chrome batch, R_StudioSetupChrome for the normals the GE
 skinned: one view direction for the whole batch, to the middle of its bones
 ===============
 */
-static uint *R_StudioGEChromeMatrix( uint *p, const gebatch_t *b, const mstudiotexture_t *ptex )
+static void R_StudioGEChromeAxes( const vec3_t org, vec3_t right, vec3_t up )
 {
-	vec3_t org = { 0.0f, 0.0f, 0.0f }, dir, up, right;
+	vec3_t dir;
 
-	for( int i = 0; i < b->numbones; i++ )
-	{
-		const float (*m)[4] = (const float (*)[4])g_studio.lighttransform[b->bones[i]];
-
-		org[0] += m[0][3];
-		org[1] += m[1][3];
-		org[2] += m[2][3];
-	}
-	VectorScale( org, 1.0f / b->numbones, org );
 	VectorSubtract( org, g_studio.chrome_origin, dir );
 	VectorNormalize( dir );
 	CrossProduct( dir, RI.vright, up );
 	VectorNormalize( up );
 	CrossProduct( up, dir, right );
 	VectorNormalize( right );
+}
 
+static uint *R_StudioGEChromeEmit( uint *p, const vec3_t right, const vec3_t up, const mstudiotexture_t *ptex )
+{
 	// u = ( dot( normal, right ) + 1 ) * 32 / width, v the same with up
 	const float su = 32.0f / ptex->width, sv = 32.0f / ptex->height;
 	const float m[12] =
@@ -7967,6 +8017,23 @@ static uint *R_StudioGEChromeMatrix( uint *p, const gebatch_t *b, const mstudiot
 	for( int i = 0; i < 12; i++ )
 		*p++ = GE_CMD( 0x41, GE_Float( m[i] )); // TMD
 	return p;
+}
+
+static uint *R_StudioGEChromeMatrix( uint *p, const gebatch_t *b, const mstudiotexture_t *ptex )
+{
+	vec3_t org = { 0.0f, 0.0f, 0.0f }, up, right;
+
+	for( int i = 0; i < b->numbones; i++ )
+	{
+		const float (*m)[4] = (const float (*)[4])g_studio.lighttransform[b->bones[i]];
+
+		org[0] += m[0][3];
+		org[1] += m[1][3];
+		org[2] += m[2][3];
+	}
+	VectorScale( org, 1.0f / b->numbones, org );
+	R_StudioGEChromeAxes( org, right, up );
+	return R_StudioGEChromeEmit( p, right, up, ptex );
 }
 
 static void R_StudioGEDrawMesh( const gemesh_t *gmesh, const mstudiotexture_t *ptex, int skinindex, const uint *ramp )
@@ -8616,6 +8683,480 @@ static void R_StudioSubmitMesh( short *ptricmds, vec3_t *pstudionorms, float s, 
 
 /*
 ===============
+GE additive models and glow shells
+
+kRenderTransAdd models give every vertex the same colour (the blend), and a
+glow shell's pass the entity's colour and the chrome of each vertex's normal,
+pushed out along it: no light, so the GE draws them from its batches in one
+pass each, with that colour as the material colour. The CPU path took ~2.5 ms
+for a glowing 600 triangle monster, transforming, lighting and writing every
+vertex twice.
+
+The shell's batches have each vertex moved out along the average of its
+normals, for one shell size (renderamt) per submodel; the CPU path moves it
+along the average of its triangles' normals, computed each frame. Its chrome
+looks from ~4000 units away: one view direction for the whole model.
+
+Big models are many batches of 4 bones (~65 for a part of a soldier), so the
+words per batch count: each bone matrix goes into the list once per entity
+(R_StudioGEBoneBlocks, shared by the body parts and the shell pass) and a
+batch calls them, 3 words a bone instead of 13, all written through the cache
+===============
+*/
+static CVAR_DEFINE_AUTO( r_studio_ge_add, "1", FCVAR_ARCHIVE, "GE studio models: draw additive models and glow shells with GE skinning" );
+static void GL_StudioSetRenderMode( int rendermode );
+
+// a glow shell's skin block: the chrome sprite, chrome texture coordinates
+static mstudiotexture_t ge_shell_ptex = { "shell", STUDIO_NF_CHROME, 64, 64, 0 };
+
+#define GE_ADD_MAXMESH	64
+
+// the entity's bone matrices in this frame's list (BONE x 12, RET), each written on
+// first use: an additive model's body parts and its glow shell's pass call them
+static struct
+{
+	const cl_entity_t	*e;
+	const studiohdr_t	*hdr;
+	int		frame;
+	vec3_t		org;	// bone 0's: a new pose
+	const void	*list;	// the display list the blocks are in, and how far it was
+	uintptr_t		listpos;
+	uint		valid[MAXSTUDIOBONES / 32];
+	const uint	*block[MAXSTUDIOBONES];	// in this frame's list: BONE x 12, RET
+} ge_boneblocks;
+
+static void R_StudioGEBoneBlocksCheck( void )
+{
+	const float (*m)[4] = (const float (*)[4])g_studio.bonestransform[0];
+
+	const uintptr_t pos = (uintptr_t)extGuCmdBegin();
+
+	if( ge_boneblocks.e == RI.currententity && ge_boneblocks.hdr == m_pStudioHeader && ge_boneblocks.frame == tr.realframecount
+		&& ge_boneblocks.org[0] == m[0][3] && ge_boneblocks.org[1] == m[1][3] && ge_boneblocks.org[2] == m[2][3]
+		&& ge_boneblocks.list == guRender.context_list && pos >= ge_boneblocks.listpos )
+		return;
+
+	ge_boneblocks.list = guRender.context_list;
+	ge_boneblocks.listpos = pos;
+	ge_boneblocks.e = RI.currententity;
+	ge_boneblocks.hdr = m_pStudioHeader;
+	ge_boneblocks.frame = tr.realframecount;
+	ge_boneblocks.org[0] = m[0][3];
+	ge_boneblocks.org[1] = m[1][3];
+	ge_boneblocks.org[2] = m[2][3];
+	memset( ge_boneblocks.valid, 0, sizeof( ge_boneblocks.valid ));
+}
+
+// the bone blocks the batches need that this frame's list doesn't have yet, at p
+static uint *R_StudioGEBoneBlocks( uint *p, const gemesh_t *meshes, int nummesh )
+{
+	const float *ref = RI.rvp.vieworigin;
+
+	for( int j = 0; j < nummesh; j++ )
+	{
+		for( int i = 0; i < meshes[j].numbatches; i++ )
+		{
+			const gebatch_t *b = &meshes[j].batches[i];
+
+			for( int k = 0; k < b->numbones; k++ )
+			{
+				const int bone = b->bones[k];
+
+				if( FBitSet( ge_boneblocks.valid[bone >> 5], BIT( bone & 31 )))
+					continue;
+
+				// relative to the eye, as R_StudioGEBones
+				const float (*m)[4] = (const float (*)[4])g_studio.bonestransform[bone];
+
+				ge_boneblocks.block[bone] = p;
+				p[0] = GE_CMD( 0x2B, GE_Float( m[0][0] ));
+				p[1] = GE_CMD( 0x2B, GE_Float( m[1][0] ));
+				p[2] = GE_CMD( 0x2B, GE_Float( m[2][0] ));
+				p[3] = GE_CMD( 0x2B, GE_Float( m[0][1] ));
+				p[4] = GE_CMD( 0x2B, GE_Float( m[1][1] ));
+				p[5] = GE_CMD( 0x2B, GE_Float( m[2][1] ));
+				p[6] = GE_CMD( 0x2B, GE_Float( m[0][2] ));
+				p[7] = GE_CMD( 0x2B, GE_Float( m[1][2] ));
+				p[8] = GE_CMD( 0x2B, GE_Float( m[2][2] ));
+				p[9] = GE_CMD( 0x2B, GE_Float( m[0][3] - ref[0] ));
+				p[10] = GE_CMD( 0x2B, GE_Float( m[1][3] - ref[1] ));
+				p[11] = GE_CMD( 0x2B, GE_Float( m[2][3] - ref[2] ));
+				p[12] = GE_CMD( 0x0B, 0 ); // RET
+				p += 13;
+				SetBits( ge_boneblocks.valid[bone >> 5], BIT( bone & 31 ));
+			}
+		}
+	}
+	return p;
+}
+
+// R_StudioGEBones from the bone blocks: BOFS and a call, 3 words a bone instead of 13
+static uint *R_StudioGEBonesCall( uint *p, const gebatch_t *b )
+{
+	for( int i = 0; i < b->numbones; i++ )
+	{
+		const int bone = b->bones[i];
+
+		if( FBitSet( ge_slots_valid, BIT( i )) && ge_slot_bone[i] == bone )
+			continue;
+
+		*p++ = GE_CMD( 0x2A, i * 12 ); // BOFS
+		p = R_StudioGECall( p, ge_boneblocks.block[bone] );
+		ge_slot_bone[i] = bone;
+		SetBits( ge_slots_valid, BIT( i ));
+	}
+	return p;
+}
+
+/*
+===============
+R_StudioGECachedBegin
+
+display list words written through the data cache: the list is uncached memory,
+where each word is a bus write (~0.17 us, the GE reads from the same RAM). From
+a cache line boundary, so no line is shared with words written uncached
+===============
+*/
+static uint *R_StudioGECachedBegin( void )
+{
+	uint *p = extGuCmdBegin();
+
+	while( (uintptr_t)p & 63 )
+		*p++ = 0; // NOP
+	return (uint *)((uintptr_t)p & ~0x40000000u );
+}
+
+// pads the last line, writes the lines back and moves the list on
+static void R_StudioGECachedEnd( uint *start, uint *p )
+{
+	while( (uintptr_t)p & 63 )
+		*p++ = 0; // NOP
+	sceKernelDcacheWritebackInvalidateRange( start, ( p - start ) * sizeof( uint ));
+	extGuCmdEnd( (uint *)((uintptr_t)p | 0x40000000u ));
+}
+
+static qboolean R_StudioGEShellBatches( gemodel_t *gm, float scale )
+{
+	if( gm->shellmeshes || gm->shellfailed )
+		return !gm->shellfailed && gm->shellscale == scale;
+
+	const int numverts = m_pSubModel->numverts;
+	const byte *pvertbone = (const byte *)m_pStudioHeader + m_pSubModel->vertinfoindex;
+	const byte *pnormbone = (const byte *)m_pStudioHeader + m_pSubModel->norminfoindex;
+	const vec3_t *pstudioverts = (const vec3_t *)((const byte *)m_pStudioHeader + m_pSubModel->vertindex);
+	const vec3_t *pstudionorms = (const vec3_t *)((const byte *)m_pStudioHeader + m_pSubModel->normindex);
+	const mstudiomesh_t *pmesh = (const mstudiomesh_t *)((const byte *)m_pStudioHeader + m_pSubModel->meshindex);
+	vec3_t *norms = calloc( numverts, sizeof( vec3_t ));
+	vec3_t *first = calloc( numverts, sizeof( vec3_t ));
+	vec3_t *verts = malloc( numverts * sizeof( vec3_t ));
+	byte *seen = calloc( numverts, 1 );
+
+	gm->shellscale = scale;
+	gm->shellmeshes = calloc( gm->nummesh, sizeof( *gm->shellmeshes ));
+	gm->shellfailed = !norms || !first || !verts || !seen || !gm->shellmeshes;
+
+	// moved out along the average of its normals, the chrome of its first one
+	// (R_StudioFillNormalTable's). The GE batches have each normal on its
+	// vertex's bone: the same frame
+	for( int j = 0; !gm->shellfailed && j < gm->nummesh; j++ )
+	{
+		const short *p = (const short *)((const byte *)m_pStudioHeader + pmesh[j].triindex);
+		int i;
+
+		while(( i = *( p++ )))
+		{
+			if( i < 0 ) i = -i;
+			for( ; i > 0; i--, p += 4 )
+			{
+				if( !seen[p[0]] )
+				{
+					VectorCopy( pstudionorms[p[1]], first[p[0]] );
+					seen[p[0]] = 1;
+				}
+				VectorAdd( norms[p[0]], pstudionorms[p[1]], norms[p[0]] );
+			}
+		}
+	}
+
+	for( int i = 0; !gm->shellfailed && i < numverts; i++ )
+	{
+		VectorNormalize( norms[i] );
+		VectorMA( pstudioverts[i], scale, norms[i], verts[i] );
+	}
+
+	ge_build_vertnorms = (const vec3_t *)first;
+	for( int j = 0; !gm->shellfailed && j < gm->nummesh; j++ )
+	{
+		const short *ptricmds = (const short *)((const byte *)m_pStudioHeader + pmesh[j].triindex);
+
+		if( !gm->meshes[j].ge || !R_StudioGEBuildMesh( gm, &gm->shellmeshes[j], ptricmds, pvertbone, pnormbone, (const vec3_t *)verts, pstudionorms ))
+			gm->shellfailed = true;
+	}
+	ge_build_vertnorms = NULL;
+
+	free( norms );
+	free( first );
+	free( verts );
+	free( seen );
+	return !gm->shellfailed;
+}
+
+// the chrome sprite's texture, looked up once a frame
+static int R_StudioGEShellTexture( void )
+{
+	static int texnum, frame = -1;
+
+	if( frame != tr.realframecount )
+	{
+		model_t *spr = gEngfuncs.GetDefaultSprite( REF_CHROME_SPRITE );
+
+		frame = tr.realframecount;
+		texnum = 0;
+		if( spr && spr->type == mod_sprite && spr->cache.data )
+			texnum = gEngfuncs.R_GetSpriteFrame( spr, 0, 0.0f )->gl_texturenum;
+		if( texnum < 0 || texnum >= MAX_TEXTURES )
+			texnum = 0;
+	}
+	return texnum;
+}
+
+// R_StudioRenderModel: a glow shell's base pass, which may draw the shell too
+static qboolean ge_shell_base;
+// the submodels it drew the shell of: the shell pass skips them
+static const cl_entity_t *ge_shell_entity;
+static const mstudiomodel_t *ge_shell_drawn[8];
+static int ge_shell_numdrawn;
+
+// a glow shell's material colour, chrome sprite and batches; false: the CPU path
+static qboolean R_StudioGEShellSetup( cl_entity_t *e, gemodel_t *gm, int *chrometex, uint *color )
+{
+	const float factor = 1.0f / 128.0f;
+
+	if( !( *chrometex = R_StudioGEShellTexture( )))
+		return false;
+	if( !R_StudioGEShellBatches( gm, Q_max( factor, e->curstate.renderamt * factor )))
+		return false;
+
+	*color = GUCOLOR4UB( e->curstate.rendercolor.r, e->curstate.rendercolor.g, e->curstate.rendercolor.b, 255 );
+	return true;
+}
+
+typedef struct
+{
+	const uint	*skinblock;
+	const mstudiotexture_t *chromeptex;
+	qboolean		srcalpha;
+} geaddstate_t;
+
+// one pass over the meshes: the blend's, or the shell's (right, up: its chrome)
+static uint *R_StudioGEAddPass( uint *p, geaddstate_t *st, const gemesh_t *meshes, const uint **blocks, int nummesh,
+	const mstudiotexture_t *ptexture, const short *pskinref, int forceflags, uint color, const float *right, const float *up )
+{
+	const mstudiomesh_t *pmesh = (const mstudiomesh_t *)((const byte *)m_pStudioHeader + m_pSubModel->meshindex);
+	const qboolean shell = right != NULL;
+
+	st->skinblock = NULL;
+	st->chromeptex = NULL;
+	st->srcalpha = false;
+
+	for( int j = 0; j < nummesh; j++ )
+	{
+		const mstudiotexture_t *ptex = &ptexture[pskinref[pmesh[j].skinref]];
+		const int flags = ptex->flags | forceflags;
+		const qboolean add = FBitSet( flags, STUDIO_NF_ADDITIVE );
+		const qboolean chrome = FBitSet( flags, STUDIO_NF_CHROME );
+
+		// the skin block is a GE skin pass's state: kRenderTransAdd's instead. The CPU
+		// path draws the meshes in order, the blend of an additive one stays
+		if( blocks[j] != st->skinblock || ( add && !st->srcalpha ))
+		{
+			if( blocks[j] != st->skinblock )
+				p = R_StudioGECall( p, blocks[j] );
+			st->skinblock = blocks[j];
+			st->srcalpha |= add;
+
+			// sceGuColor, sceGuDepthMask( GU_TRUE ), sceGuEnable( GU_BLEND ), sceGuBlendFunc
+			*p++ = GE_CMD( 0x55, color );		// AMC
+			*p++ = GE_CMD( 0x58, color >> 24 );	// AMA
+			*p++ = GE_CMD( 0x56, color );		// DMC
+			*p++ = GE_CMD( 0x57, color );		// SMC
+			*p++ = GE_CMD( 0xE7, 1 );		// ZMSK: no depth writes
+			*p++ = GE_CMD( 0x21, 1 );		// ABE
+			*p++ = GE_CMD( 0xDF, ( GU_ADD << 8 ) | ( GU_FIX << 4 ) | ( st->srcalpha ? GU_SRC_ALPHA : GU_FIX ));
+			*p++ = GE_CMD( 0xE0, GUBLEND1 );
+			*p++ = GE_CMD( 0xE1, GUBLEND1 );
+		}
+
+		// the shell's u and v scale with the mesh's texture size, as the CPU path's
+		if( shell && ( !st->chromeptex || st->chromeptex->width != ptex->width || st->chromeptex->height != ptex->height ))
+		{
+			p = R_StudioGEChromeEmit( p, right, up, ptex );
+			st->chromeptex = ptex;
+		}
+
+		for( int i = 0; i < meshes[j].numbatches; i++ )
+		{
+			const gebatch_t *b = &meshes[j].batches[i];
+
+			p = R_StudioGEBonesCall( p, b );
+			if( chrome && !shell )
+				p = R_StudioGEChromeMatrix( p, b, ptex );
+			p = R_StudioGECall( p, b->cmds );
+		}
+		r_stats.c_studio_polys += pmesh[j].numtris;
+	}
+	return p;
+}
+
+static qboolean R_StudioGEDrawAdditive( const mstudiotexture_t *ptexture, const short *pskinref )
+{
+	cl_entity_t *e = RI.currententity;
+	const qboolean shell = e->curstate.renderfx == kRenderFxGlowShell;
+
+	// the base pass drew it
+	if( shell && ge_shell_entity == e )
+	{
+		for( int i = 0; i < ge_shell_numdrawn; i++ )
+		{
+			if( ge_shell_drawn[i] == m_pSubModel )
+				return true;
+		}
+	}
+
+	if( !r_studio_ge.value || !r_studio_ge_add.value || g_studio.rendermode != kRenderTransAdd || r_lightmap->value || r_fullbright->value )
+		return false;
+
+	// no lights in either pass: the blend, or the entity's colour
+	if( g_nForceFaceFlags != ( shell ? STUDIO_NF_CHROME : 0 ))
+		return false;
+
+	if( FBitSet( m_pStudioHeader->flags, STUDIO_HAS_BONEWEIGHTS ) || m_pSubModel->nummesh <= 0 )
+		return false;
+
+	gemodel_t *gm = R_StudioGEGetModel();
+	if( !gm || gm->cpumeshes || gm->nummesh > GE_ADD_MAXMESH )
+		return false;
+
+	const mstudiomesh_t *pmesh = (const mstudiomesh_t *)((const byte *)m_pStudioHeader + m_pSubModel->meshindex);
+
+	for( int j = 0; j < gm->nummesh; j++ )
+	{
+		if( FBitSet( ptexture[pskinref[pmesh[j].skinref]].flags, STUDIO_NF_MASKED|STUDIO_NF_UV_COORDS ))
+			return false;
+		if( !shell )
+		{
+			R_StudioGEMeshBatches( gm, j );
+			if( !gm->meshes[j].numbatches )
+				return false;
+		}
+	}
+
+	int chrometex = 0;
+	uint color, shellcolor = 0;
+	vec3_t right, up;
+
+	if( shell )
+	{
+		if( !R_StudioGEShellSetup( e, gm, &chrometex, &color ))
+			return false;
+	}
+	else
+	{
+		// R_StudioPackLightColor of the blend, the blend as alpha
+		const byte c = tr.blend * 255.0f;
+		color = GUCOLOR4UB( c, c, c, (byte)( tr.blend * 255 ));
+	}
+
+	// a glow shell's base pass draws the shell too, after the base (all additive: the order doesn't matter)
+	const qboolean both = !shell && ge_shell_base && ge_shell_entity == e && ge_shell_numdrawn < (int)ARRAYSIZE( ge_shell_drawn )
+		&& R_StudioGEShellSetup( e, gm, &chrometex, &shellcolor );
+
+	if( shell || both )
+	{
+		// the shell's chrome looks from far away: one direction for the model.
+		// R_StudioGlowShellOrigin binds no texture but sets the colour, before the
+		// list is written through the cache; the base keeps its chrome origin
+		vec3_t base_origin;
+
+		VectorCopy( g_studio.chrome_origin, base_origin );
+		R_StudioGlowShellOrigin( e );
+		R_StudioGEChromeAxes( e->origin, right, up );
+		if( both )
+			VectorCopy( base_origin, g_studio.chrome_origin );
+	}
+
+	// as R_StudioDrawPoints
+	if( glState.faceCull != GL_NONE )
+	{
+		tr.fFlipViewModel = R_AllowFlipViewModel( e );
+		GL_Cull( tr.fFlipViewModel ? GL_NONE : GL_FRONT );
+	}
+
+	// the skin blocks first: a new one goes into the list
+	const uint *blocks[GE_ADD_MAXMESH], *shellblocks[GE_ADD_MAXMESH];
+	const uint *shellskin = ( shell || both ) ? R_StudioGESkinBlock( &ge_shell_ptex, 0, chrometex ) : NULL;
+
+	for( int j = 0; j < gm->nummesh; j++ )
+	{
+		const int skin = pskinref[pmesh[j].skinref];
+
+		blocks[j] = shell ? shellskin : R_StudioGESkinBlock( &ptexture[skin], skin, 0 );
+		shellblocks[j] = shellskin;
+	}
+
+	R_StudioGEBoneBlocksCheck();
+	ge_slots_valid = 0;
+	R_StudioGEViewMatrix( true );
+
+	uint *const start = R_StudioGECachedBegin();
+	uint *p = start;
+
+	// the bones this pass needs that the list doesn't have yet, jumped over
+	uint *blocks_end = R_StudioGEBoneBlocks( p + 2, shell ? gm->shellmeshes : gm->meshes, gm->nummesh );
+	if( both )
+		blocks_end = R_StudioGEBoneBlocks( blocks_end, gm->shellmeshes, gm->nummesh ); // the same bones
+	if( blocks_end != p + 2 )
+	{
+		const uintptr_t to = (uintptr_t)blocks_end;
+
+		p[0] = GE_CMD( 0x10, ( to >> 8 ) & 0xf0000 ); // BASE
+		p[1] = GE_CMD( 0x08, to ); // JUMP
+		p = blocks_end;
+	}
+
+	geaddstate_t st;
+
+	if( shell )
+		p = R_StudioGEAddPass( p, &st, gm->shellmeshes, blocks, gm->nummesh, ptexture, pskinref, STUDIO_NF_CHROME, color, right, up );
+	else
+	{
+		p = R_StudioGEAddPass( p, &st, gm->meshes, blocks, gm->nummesh, ptexture, pskinref, 0, color, NULL, NULL );
+		if( both )
+		{
+			const qboolean srcalpha = st.srcalpha;
+
+			p = R_StudioGEAddPass( p, &st, gm->shellmeshes, shellblocks, gm->nummesh, ptexture, pskinref, STUDIO_NF_CHROME, shellcolor, right, up );
+			st.srcalpha |= srcalpha;
+			ge_shell_drawn[ge_shell_numdrawn++] = m_pSubModel;
+		}
+	}
+
+	R_StudioGECachedEnd( start, p );
+
+	ge_last_skinblock = st.skinblock;
+	R_StudioGERestore();
+	R_StudioGEViewMatrix( false );
+	extGuUpdateStall();
+
+	// the state R_StudioDrawPoints leaves
+	GL_StudioSetRenderMode( kRenderTransAdd );
+	if( st.srcalpha )
+		sceGuBlendFunc( GU_ADD, GU_SRC_ALPHA, GU_FIX, 0, GUBLEND1 );
+	return true;
+}
+
+/*
+===============
 draw lists for the Media Engine
 
 The models R_StudioMeAdd takes that are drawn from plans only: the ME
@@ -9094,6 +9635,10 @@ static void R_StudioDrawPoints( void )
 	if( gm && r_studio_geplan.value && !m_fDoRemap && R_StudioGEDrawPlan( gm, m_skinnum, ptexture, pskinref ))
 		return;
 	R_StudioGEPlanClose(); // the rest assumes the normal state
+#if XASH_PSP
+	if( R_StudioGEDrawAdditive( ptexture, pskinref ))
+		return;
+#endif
 	// meshes in atlas pages are drawn as one per page, the others need their own batches
 	const gemerge_t *merge = NULL;
 	if( gm && r_studio_atlas.value && !m_fDoRemap )
@@ -9127,6 +9672,9 @@ static void R_StudioDrawPoints( void )
 			Matrix3x4_VectorTransform( skinMat, pstudioverts[i], g_studio.verts[i] );
 			R_LightStrength( pvertbone[i], pstudioverts[i], g_studio.lightpos[i] );
 		}
+#if XASH_PSP
+		r_verts_submodel = NULL;
+#endif
 
 		for( int i = 0; i < numnorms; i++ )
 		{
@@ -9136,8 +9684,14 @@ static void R_StudioDrawPoints( void )
 	}
 	else
 	{
+#if XASH_PSP
+		if( !r_shell_reuse || r_verts_submodel != m_pSubModel )
+#endif
 		for( int i = 0; i < numverts; i++ )
 			Matrix3x4_VectorTransform( g_studio.bonestransform[pvertbone[i]], pstudioverts[i], g_studio.verts[i] );
+#if XASH_PSP
+		r_verts_submodel = m_pSubModel;
+#endif
 
 		// only local lights use lightpos
 		if( g_studio.numlocallights )
@@ -9156,6 +9710,11 @@ static void R_StudioDrawPoints( void )
 		R_StudioGenerateNormals();
 	}
 
+#if XASH_PSP
+	// a glow shell's pass: R_StudioDrawChromeMesh takes only the chrome of the
+	// normal of each vertex, no light (~0.4 ms less for a monster)
+	const qboolean shell_chrome = shellscale > 0.0f && FBitSet( g_nForceFaceFlags, STUDIO_NF_CHROME );
+#endif
 	int k = 0;
 	for( int j = 0; j < m_pSubModel->nummesh; j++ )
 	{
@@ -9168,9 +9727,13 @@ static void R_StudioDrawPoints( void )
 		if( FBitSet( g_nFaceFlags, STUDIO_NF_MASKED|STUDIO_NF_ADDITIVE ))
 			need_sort = true;
 
-		if( gm && ( gm->meshes[j].numbatches || ( merge && merge->merged[j] )) && !FBitSet( g_nFaceFlags, GE_UNSUPPORTED_FLAGS ))
+		if(
+#if XASH_PSP
+			shell_chrome ||
+#endif
+			( gm && ( gm->meshes[j].numbatches || ( merge && merge->merged[j] )) && !FBitSet( g_nFaceFlags, GE_UNSUPPORTED_FLAGS )))
 		{
-			// lit by the GE
+			// lit by the GE, or a glow shell's chrome below
 			const int n = pmesh[j].numnorms;
 			k += n;
 			pstudionorms += n;
@@ -9178,12 +9741,16 @@ static void R_StudioDrawPoints( void )
 		}
 		else if( RI.currententity->curstate.rendermode == kRenderTransAdd )
 		{
+			// R_StudioPackLightColor of the blend
+			const byte c = tr.blend * 255.0f;
+			const uint color = GUCOLOR4UB( c, c, c, 0 );
+
 			for( int i = 0; i < pmesh[j].numnorms; i++, k++, pstudionorms++, pnormbone++ )
 			{
 				if( FBitSet( g_nFaceFlags, STUDIO_NF_CHROME ))
 					R_StudioSetupChrome( g_studio.chrome[k], *pnormbone, (float *)pstudionorms );
 				VectorSet( g_studio.lightvalues[k], tr.blend, tr.blend, tr.blend );
-				R_StudioPackLightColor( k );
+				g_studio.lightcolors[k] = color;
 			}
 		}
 		else if( !g_studio.numlocallights && !FBitSet( m_pStudioHeader->flags, STUDIO_HAS_BONEWEIGHTS )
@@ -9212,6 +9779,21 @@ static void R_StudioDrawPoints( void )
 			}
 		}
 	}
+
+#if XASH_PSP
+	if( shell_chrome )
+	{
+		const vec3_t *norms = (const vec3_t *)((byte *)m_pStudioHeader + m_pSubModel->normindex);
+		const byte *normbones = (const byte *)m_pStudioHeader + m_pSubModel->norminfoindex;
+
+		for( int i = 0; i < numverts; i++ )
+		{
+			const int n = g_studio.normaltable[i];
+			if( n >= 0 )
+				R_StudioSetupChrome( g_studio.chrome[n], normbones[n], (float *)norms[n] );
+		}
+	}
+#endif
 
 	if( r_studio_sort_textures.value && need_sort )
 	{
@@ -10026,13 +10608,35 @@ static void R_StudioRenderModel( void )
 	{
 		RI.currententity->curstate.renderfx = kRenderFxNone;
 
+#if XASH_PSP
+		r_verts_submodel = NULL;
+		// the GE may draw the shell with the base (R_StudioGEDrawAdditive)
+		ge_shell_entity = RI.currententity;
+		ge_shell_numdrawn = 0;
+		ge_shell_base = true;
+#endif
 		R_StudioRenderFinal( );
+#if XASH_PSP
+		ge_shell_base = false;
+#endif
 
 		R_StudioSetForceFaceFlags( STUDIO_NF_CHROME );
 		TriSpriteTexture( gEngfuncs.GetDefaultSprite( REF_CHROME_SPRITE ), 0 );
 		RI.currententity->curstate.renderfx = kRenderFxGlowShell;
 
+#if XASH_PSP
+		// the body parts the base pass didn't draw the shell of
+		if( ge_shell_numdrawn < m_pStudioHeader->numbodyparts )
+		{
+			// the vertices of the base pass, if it had one body part
+			r_shell_reuse = true;
+			R_StudioRenderFinal( );
+			r_shell_reuse = false;
+		}
+		ge_shell_entity = NULL;
+#else
 		R_StudioRenderFinal( );
+#endif
 	}
 	else
 	{
@@ -11001,6 +11605,14 @@ static int R_StudioDrawModel( int flags )
 
 	if( flags & STUDIO_RENDER )
 	{
+#if XASH_PSP
+		// kRenderTransAdd draws with the blend for a colour, its glow shell with the
+		// entity's: the light goes unused (~35 us a model, the light point trace)
+		if( RI.currententity->curstate.rendermode == kRenderTransAdd && !r_shadows.value )
+			prop = NULL; // no light to keep
+		else
+#endif
+		{
 		lighting.plightvec = dir;
 		R_EntityDynamicLight( RI.currententity, &lighting, FBitSet( RI.rvp.flags, RF_DRAW_WORLD ), g_studio.time, g_studio.lightspot, g_studio.lightvec );
 
@@ -11008,6 +11620,7 @@ static int R_StudioDrawModel( int flags )
 
 		// model and frame independant
 		R_StudioSetupLighting( &lighting );
+		}
 
 		// get remap colors
 		g_nTopColor = RI.currententity->curstate.colormap & 0xFF;
