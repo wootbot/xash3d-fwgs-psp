@@ -547,7 +547,7 @@ void R_DrawSpriteModel( cl_entity_t *e )
 
 		if( lerp != 0.0f )
 		{
-			sceGuColor( GUCOLOR4F( color[0], color[1], color[2], tr.blend * ilerp ) );
+			sceGuColor( GUCOLOR4F( color[0], color[1], color[2], tr.blend * lerp ) );
 			GL_Bind( XASH_TEXTURE0, frame->gl_texturenum );
 			R_DrawSpriteQuad( frame, origin, v_right, v_up, scale );
 		}
