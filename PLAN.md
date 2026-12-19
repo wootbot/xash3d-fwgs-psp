@@ -84,8 +84,8 @@ Frame budget at 60 fps (16.7 ms) for the ceiling scene, roughly:
 - [~] Map load time: `dis_hl` 56 -> 23 s from connect to in game (2026-11-26). Left:
       the sky's quantization (1.6 s), lightmap pages (~1 s), opens and reads of what's needed.
 - [x] Memory in the stress scene: 7 MB left (2026-11-24).
-- [x] Heap in pieces over long sessions (maps failing with 28 MB free): the heap is split at startup into an
-      4.5 MB session heap and a ~31.5 MB map heap (`engine/platform/psp/heap_psp.c`, dlmalloc mspace). Online,
+- [x] Heap in pieces over long sessions (maps failing with 28 MB free): the heap is split at startup into a
+      5 MB session heap (4.5 until 2026-12-19) and a ~31 MB map heap (`engine/platform/psp/heap_psp.c`, dlmalloc mspace). Online,
       every map change finds the map heap empty and makes it again (2026-11-28). `psp_mapheap`, `psp_memgraph`.
       Left: a local game keeps its models across levels, so its map heap isn't made again there.
 - [~] Big maps: `deluge_beta_v3` (25 MB) loads and runs, 56-61 fps at its main start depending on the
@@ -130,7 +130,8 @@ Frame budget at 60 fps (16.7 ms) for the ceiling scene, roughly:
       own scoreboard team, looking around while dead. Online it runs at the 60 fps cap on blastcorpse1.
 - [~] Memory: its custom weapon tables take kernel memory on demand and give it back on disconnect.
       Online ~1.6 MB of kernel memory is left; singleplayer (c1a0) only ~180 KB (the HL server library
-      loads there too). The session heap peaks at ~4.0 of 4.5 MB online (vanilla client ~3.3).
+      loads there too). The session heap peaks at ~4.0-4.75 MB online (vanilla client ~3.3), of 5 MB; chatsounds
+      take 128 KB per speaker, at most 4 at once.
 - [ ] Melee custom weapons untested.
 
 ## Controls and debugging

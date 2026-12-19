@@ -42,7 +42,7 @@ make room by, are the map heap's.
 #include <malloc.h>
 #include <pspkernel.h>
 
-#define PSP_SESSION_HEAP_KB	( 4608 ) // 3.0-3.5 MB in use, loads 3.5-3.9 MB at most (psp_meminfo)
+#define PSP_SESSION_HEAP_KB	( 5120 ) // 3.0-3.5 MB in use, loads up to 4.45 MB (online, 2026-12-19)
 #define PSP_MAP_HEAP_MIN	( 4 * 1024 * 1024 )	// below that, no split
 
 // dlmalloc_psp.c
