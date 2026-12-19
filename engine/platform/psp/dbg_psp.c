@@ -517,10 +517,29 @@ static void PSP_CatFile_f( void )
 	Mem_Free( data );
 }
 
+/*
+"psp_key <name>": presses and lets go of a button as the player would, e.g. to test menus.
+The names are those of "bind" (UPARROW, A_BUTTON, R1_BUTTON...)
+*/
+static void PSP_Key_f( void )
+{
+	for( int key = 1; Cmd_Argc() > 1 && key < 256; key++ )
+	{
+		if( Q_stricmp( Key_KeynumToString( key ), Cmd_Argv( 1 )))
+			continue;
+
+		Key_Event( key, true );
+		Key_Event( key, false );
+		return;
+	}
+	Con_Printf( S_USAGE "psp_key <button name, as in bind>\n" );
+}
+
 void PSP_DbgConInit( void )
 {
 	dbg.enabled = Sys_CheckParm( "-dbgcon" );
 	Cvar_RegisterVariable( &dbgcon_time );
+	Cmd_AddCommand( "psp_key", PSP_Key_f, "press a button (debugging)" );
 	Cmd_AddCommand( "psp_rm", PSP_Rm_f, "delete a file in the game directory (debugging)" );
 	Cmd_AddCommand( "psp_catfile", PSP_CatFile_f, "print a game file as base64 lines (debugging)" );
 	Cmd_AddCommand( "psp_restart", PSP_RestartGame, "restart the game (debugging)" );
