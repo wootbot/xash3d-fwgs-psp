@@ -1080,7 +1080,7 @@ static qboolean Mod_MakeRoomList( size_t size, const size_t *blocks, int numbloc
 				continue;
 		}
 
-		if( Mod_ChillOldest( ) || S_FreeIdleSound( ))
+		if( Mod_ChillOldest( ) || S_FreeIdleSound( false ))
 			continue;
 
 		// the last thing: the chunks given back went to models and sounds in pieces, the
@@ -1282,7 +1282,12 @@ static void Mod_SpriteWarmFrom( model_t *mod, byte *buf, fs_offset_t length )
 
 	const size_t before = PSP_HeapFree();
 
-	if( !Mod_SpriteReload( mod, buf, length ))
+	// mod_loading isn't set here: without the scope the textures filled the session heap
+	PSP_MapScopeBegin();
+	const qboolean reloaded = Mod_SpriteReload( mod, buf, length );
+	PSP_MapScopeEnd();
+
+	if( !reloaded )
 	{
 		Con_Printf( S_WARN "%s: the file isn't the sprite that was loaded\n", mod->name );
 		return;

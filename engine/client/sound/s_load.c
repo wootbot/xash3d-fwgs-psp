@@ -228,12 +228,13 @@ S_FreeIdleSound
 
 the largest sound that isn't played, false if there is none or the loaded
 sounds take less than S_KEEP_CACHED: freeing small ones hardly helps, and they
-come back from the stick with a hitch the next time they're played
+come back from the stick with a hitch the next time they're played. all: also
+then, the game ends without the memory
 =================
 */
 #define S_KEEP_CACHED	( 2 * 1024 * 1024 )
 
-qboolean S_FreeIdleSound( void )
+qboolean S_FreeIdleSound( qboolean all )
 {
 	sfx_t *best = NULL;
 	size_t cached = 0;
@@ -246,7 +247,7 @@ qboolean S_FreeIdleSound( void )
 			cached += sfx->cache->size;
 	}
 
-	if( cached < S_KEEP_CACHED )
+	if( !all && cached < S_KEEP_CACHED )
 		return false;
 
 	for( int i = 1; i < s_numSfx; i++ )
@@ -281,7 +282,7 @@ static qboolean S_MakeRoom( size_t size )
 {
 	while( PSP_HeapFree() < size + S_RESERVE || !PSP_HeapHasBlock( size + 4096 ))
 	{
-		if( !S_FreeIdleSound( ) && !Mod_FreeIdleModel( ))
+		if( !S_FreeIdleSound( false ) && !Mod_FreeIdleModel( ))
 			return false;
 	}
 

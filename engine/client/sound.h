@@ -78,7 +78,7 @@ wavdata_t *S_LoadSound( sfx_t *sfx );
 qboolean S_SoundPending( const sfx_t *sfx );
 qboolean S_RequestSound( sfx_t *sfx );
 void S_LoadThink( void );
-qboolean S_FreeIdleSound( void );
+qboolean S_FreeIdleSound( qboolean all );
 size_t S_FreeAllSoundData( void );
 extern convar_t s_async;
 #else

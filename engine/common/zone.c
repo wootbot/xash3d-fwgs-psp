@@ -331,6 +331,29 @@ qboolean Mem_SetSoftFail( qboolean enable )
 
 	return failed;
 }
+
+qboolean S_FreeIdleSound( qboolean all ); // engine/client/sound/s_load.c
+
+// the last thing before the game ends without memory: every sound that isn't played goes,
+// one by one (S_FreeIdleSound keeps 2 MB otherwise). Not for a caller that does without
+static void *Mem_LastResort( uint flags, size_t blocksize, qboolean small )
+{
+	void *mem = NULL;
+
+	if( sceKernelGetThreadId() != mem_main_thread || ( host.status != HOST_FRAME && host.status != HOST_NOFOCUS ))
+		return NULL;
+	if( blocksize >= MEM_SOFT_FAIL_MIN && mem_soft_fail_thread == mem_main_thread )
+		return NULL;
+
+	while( !mem && S_FreeIdleSound( true ))
+	{
+		mem = small ? PSP_HeapAlloc( FBitSet( flags, MEM_MAP ), blocksize ) : Mem_RawAllocBig( flags, blocksize );
+		if( !mem && !FBitSet( flags, MEM_VOLATILE ))
+			mem = PSP_HeapAllocOther( FBitSet( flags, MEM_MAP ), blocksize );
+	}
+
+	return mem;
+}
 #endif
 
 // returns true if the caller should return NULL instead of stopping the engine
@@ -412,6 +435,8 @@ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char 
 			if( mem == NULL )
 				mem = PSP_HeapAllocOther( map, blocksize );
 		}
+		if( mem == NULL )
+			mem = Mem_LastResort( pool->flags, blocksize, true );
 #else
 		memheader_small_t *mem = Q_malloc( blocksize );
 #endif
@@ -451,6 +476,8 @@ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char 
 		// the other heap (a map's block in the session heap, or the other way)
 		if( mem == NULL && !FBitSet( pool->flags, MEM_VOLATILE ))
 			mem = PSP_HeapAllocOther( FBitSet( pool->flags, MEM_MAP ), blocksize );
+		if( mem == NULL )
+			mem = Mem_LastResort( pool->flags, blocksize, false );
 #endif
 
 		if( mem == NULL )
