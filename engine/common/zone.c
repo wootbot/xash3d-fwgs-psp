@@ -402,6 +402,16 @@ void *_Mem_Alloc( poolhandle_t poolptr, size_t size, qboolean clear, const char 
 
 		if( mem == NULL )
 			mem = PSP_HeapAllocOther( FBitSet( pool->flags, MEM_MAP ), blocksize );
+
+		// both heaps are full: models and sounds that aren't used make room
+		if( mem == NULL && sceKernelGetThreadId() == mem_main_thread && Mod_MakeRoomFor( blocksize ))
+		{
+			const qboolean map = FBitSet(( pool = Mem_FindPool( poolptr ))->flags, MEM_MAP ) != 0; // it may have moved
+
+			mem = PSP_HeapAlloc( map, blocksize );
+			if( mem == NULL )
+				mem = PSP_HeapAllocOther( map, blocksize );
+		}
 #else
 		memheader_small_t *mem = Q_malloc( blocksize );
 #endif
