@@ -380,8 +380,7 @@ ring is freed by the main thread once the thread has closed the file
 */
 #define S_STREAM_SLOTS	4
 #define S_STREAM_RING	( 64 * 1024 )	// a power of 2: 1.5 s of 22 kHz 16 bit mono
-#define S_STREAM_CHUNK	8192		// read at once
-#define S_STREAM_MIN	256		// frames of space before it reads
+#define S_STREAM_CHUNK	8192		// read at once, once there is room for it
 
 enum
 {
@@ -431,12 +430,19 @@ static void S_StreamSeek( s_stream_t *s, uint frame )
 		s->eof = true;
 }
 
+// room in the ring for a whole chunk: a read of the stick costs the main thread
+// ~0.3 ms whatever its size (the thread runs above it), so they're few and big
+static qboolean S_StreamRoom( const s_stream_t *s )
+{
+	return s->read_lo + s->ring_frames - s->written >= (uint)( S_STREAM_CHUNK / s->frame );
+}
+
 // one chunk into the ring, false if there was nothing to do
 static qboolean S_StreamFill( s_stream_t *s )
 {
 	const uint space = s->read_lo + s->ring_frames - s->written;
 
-	if( s->eof || space < S_STREAM_MIN )
+	if( s->eof || !S_StreamRoom( s ))
 		return false;
 
 	uint n = Q_min( space, (uint)( S_STREAM_CHUNK / s->frame ));
@@ -684,10 +690,11 @@ void S_StreamThink( void )
 			s->ring = NULL;
 			s->state = SS_FREE;
 		}
-		else if( s->state != SS_FREE )
+		else if( s->state == SS_RUNNING && !s->eof && S_StreamRoom( s ))
 			active = true;
 	}
 
+	// opening and closing wake it themselves
 	if( active )
 		S_StreamWake();
 }
