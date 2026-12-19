@@ -435,6 +435,32 @@ void SCR_MakeScreenShot( void )
 
 	V_CheckGamma();
 
+#if XASH_PSP
+	// the pixels, twice: read back, then as the file. No screenshot is better than
+	// "Not enough memory" and the end of the game
+	const size_t shotsize = (( refState.width + 3 ) & ~3 ) * (( refState.height + 3 ) & ~3 ) * 3 + 4096;
+	void *probe[2];
+
+	Mem_SetSoftFail( true );
+	probe[0] = Mem_Malloc( cls.mempool, shotsize );
+	probe[1] = probe[0] ? Mem_Malloc( cls.mempool, shotsize ) : NULL;
+	Mem_SetSoftFail( false );
+	const qboolean room = probe[1] != NULL;
+	if( probe[1] ) Mem_Free( probe[1] );
+	if( probe[0] ) Mem_Free( probe[0] );
+
+	if( !room )
+	{
+		Con_Printf( S_ERROR "Unable to write %s: not enough memory\n", cls.shotname );
+		cls.envshot_vieworg = NULL;
+		cls.scrshot_action = scrshot_inactive;
+		cls.envshot_disable_vis = false;
+		cls.envshot_viewsize = 0;
+		cls.shotname[0] = '\0';
+		return;
+	}
+#endif
+
 	switch( cls.scrshot_action )
 	{
 	case scrshot_normal:
