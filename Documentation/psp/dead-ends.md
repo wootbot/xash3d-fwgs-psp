@@ -47,6 +47,23 @@ The full chronological log up to 2026-12-17 is `Documentation/psp/progress-log.m
 - Network: dropping the main thread below the network threads locks the game up (they busy-poll);
   a lower main thread priority than theirs is slower. The yield length (20 vs 200 us) changes nothing.
 - `cl_updaterate 15` would give +2.5 fps; the user keeps 20.
+- coldburn_hl's heavy view, sampling profiler (ms a frame): the music's MP3 decoded at half rate
+  saved ~0.3 (the Media Engine decode landed instead); a float `R_StudioMeRefused` nothing (no
+  refusals there).
+- Glow shell vertices without a colour (one colour for the mesh, 20 instead of 24 bytes to the
+  VRAM): shell submit 3.52 -> 3.51. The loop is cache-miss bound (~19 KB of vertex, normal, chrome
+  and command data per model), not VRAM writes.
+- Skipping the packet state shuffle when curstate, prevstate and the new state are the same: only
+  67 of 224 entities qualify (the link code rewrites curstate's rendercolor, renderamt and movetype
+  every frame), and the compare made it slower (1.35 -> 1.49).
+- `R_StudioMostlyAdditive` cached per model: R_AddEntity's opaque check 0.35 -> 0.30 (noise). Decals
+  drawn straight from their cached polygon: 0.54 -> 0.51 (noise). Both are cache misses on the
+  entity, model, decal and texture structs (~9 us a decal), not the work.
+- GE glow shells (coldburn_hl corridor, ~1230 batches a frame): writing a pass's display list words
+  to the per-frame VRAM block and calling it: 6.4 us a batch, against 4.1 written into the list
+  through the cache. Cached instead of uncached list writes alone changed nothing (base pass 3.53 ->
+  3.46 ms): the cost was the ~40 words of bone matrices per batch (now a call to a block per bone).
+  8-bone batches weren't retried: the GE's vertex cost (see `37bcb018`).
 
 ## Memory: tried, didn't help
 
@@ -63,6 +80,9 @@ The full chronological log up to 2026-12-17 is `Documentation/psp/progress-log.m
 
 - With the GE drawing, the CPU's memory accesses run at about half speed; the ME's work also slows
   the main CPU (~0.6 ms). Per-model studio overhead is instruction cache misses.
+- Stores of 1024 words while the GE draws: cached hits 19 us, cached misses 30-42 us (the D-cache
+  allocates on a write miss), uncached 20-200 us depending on the GE's load. The display list
+  (`sceGuStart` maps it uncached) is the uncached case.
 - VFPU: reading the CC with `mfvc` right after `vcmp` gives stale bits; store with `sv.q` and read
   sign bits instead.
 - Media Engine: a job struct it writes must not share a cache line with anything the main CPU
@@ -91,3 +111,5 @@ The full chronological log up to 2026-12-17 is `Documentation/psp/progress-log.m
   pages (reloading the CLUT per batch didn't help; view models get no atlas now).
 - After a map restart 18-20 MB is free at the precache instead of 24; what keeps the rest wasn't found.
 - `tempdecal.wad` and some downloads fail with "Permission denied" on the stick.
+- The PSP crashed once after `gl_fog 0` then `gl_fog 1` on coldburn_hl (no report caught). Avoid
+  toggling `gl_fog` and `r_drawentities` in tests.
