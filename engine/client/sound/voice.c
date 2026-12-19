@@ -146,6 +146,14 @@ static qboolean Voice_InitOpusDecoder( void )
 	{
 		if( voice.goldsrc )
 		{
+#if XASH_PSP
+			// made when the player first talks and kept for the session
+			// (Voice_GSDecoder): a set for every slot at each map load
+			// doesn't fit the session heap at its peak
+			if( voice.gs_decoders[i] )
+				opus_decoder_ctl( voice.gs_decoders[i], OPUS_RESET_STATE );
+			continue;
+#endif
 			voice.gs_decoders[i] = opus_decoder_create( GS_DEFAULT_SAMPLE_RATE, VOICE_PCM_CHANNELS, &err );
 			if( !voice.gs_decoders[i] )
 			{
@@ -178,6 +186,10 @@ static qboolean Voice_InitOpusEncoder( int quality )
 {
 	int err = 0;
 	int bitrate = Voice_GetBitrateForQuality( quality, voice.goldsrc );
+
+#if XASH_PSP
+	return true; // no microphone: the encoder would only take memory
+#endif
 
 	if( voice.goldsrc )
 	{
@@ -217,6 +229,9 @@ static void Voice_ShutdownOpusDecoder( void )
 	{
 		if( voice.goldsrc )
 		{
+#if XASH_PSP
+			continue; // kept for the session, see Voice_InitOpusDecoder
+#endif
 			if( voice.gs_decoders[i] )
 			{
 				opus_decoder_destroy( voice.gs_decoders[i] );
@@ -652,6 +667,17 @@ static int Voice_ProcessGSData( int ent, const uint8_t *data, uint32_t size )
 	{
 		OpusDecoder *decoder = voice.gs_decoders[ent - 1];
 		size_t opus_offset;
+
+#if XASH_PSP
+		if( !decoder )
+		{
+			int err = 0;
+
+			decoder = voice.gs_decoders[ent - 1] = opus_decoder_create( GS_DEFAULT_SAMPLE_RATE, VOICE_PCM_CHANNELS, &err );
+			if( !decoder )
+				Con_Printf( S_ERROR "Can't create GoldSrc Opus decoder for %i: %s\n", ent - 1, opus_strerror( err ));
+		}
+#endif
 
 		if( !decoder )
 		{
@@ -1175,6 +1201,11 @@ qboolean Voice_Init( const char *pszCodecName, int quality, qboolean preinit )
 
 	if( preinit )
 		return true;
+
+	// a level change sends svc_voiceinit again without a disconnect:
+	// free the previous codec, or its decoders leak
+	if( voice.initialized )
+		Voice_Shutdown();
 
 	if( Voice_IsGoldSrcMode( pszCodecName ))
 	{
