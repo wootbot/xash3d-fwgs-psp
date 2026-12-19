@@ -135,6 +135,13 @@ void PSP_WatchdogLog( qboolean truncate, const char *fmt, ... )
 		printf( "%s", buf );
 	PSP_DbgConSendNow( buf ); // straight out, the main thread may be stuck
 
+	// the last run's log stays for after a crash: its fatal error, crash report or stall
+	if( truncate )
+	{
+		remove( "watchdog.prev.log" );
+		rename( "watchdog.log", "watchdog.prev.log" );
+	}
+
 	// libc open: it resolves relative paths against the libc cwd, sceIoOpen
 	// in a new thread doesn't
 	int fd = open( "watchdog.log", O_WRONLY | O_CREAT | ( truncate ? O_TRUNC : O_APPEND ), 0777 );
