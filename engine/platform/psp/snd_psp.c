@@ -161,9 +161,20 @@ void SNDDMA_Shutdown( void )
 	snd.initialized = false;
 	snd_psp.running = false;
 
+	// an error while painting (Sys_Error from the mixer) gets here with the
+	// buffer locked: the sound thread would wait on the lock and this on it
+	if( snd_psp.sema >= 0 && snd_psp_lock_depth > 0 )
+	{
+		snd_psp_lock_depth = 0;
+		sceKernelSignalSema( snd_psp.sema, 1 );
+	}
+
 	if( snd_psp.thread >= 0 )
 	{
-		sceKernelWaitThreadEnd( snd_psp.thread, NULL );
+		SceUInt timeout = 500 * 1000;
+
+		if( sceKernelWaitThreadEnd( snd_psp.thread, &timeout ) < 0 )
+			sceKernelTerminateThread( snd_psp.thread );
 		sceKernelDeleteThread( snd_psp.thread );
 		snd_psp.thread = -1;
 	}
