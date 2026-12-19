@@ -931,6 +931,10 @@ static int Mod_LoadTextureFromWadList( wadentry_t *list, int count, const char *
 
 			// tell imagelib to directly load this texture to save time
 			Q_snprintf( file, sizeof( file ), "#%s/%s.mip", list[i].name, name );
+#if XASH_PSP
+			// with its palette, as the textures in the map: expanded to RGBA the renderer had to make a new one
+			Image_SetForceFlags( IL_KEEP_8BIT );
+#endif
 			*pic = FS_LoadImage( file, buf, len );
 			Mem_Free( buf );
 			return i; // if file is corrupted, it's fine, we want to tell the user about it

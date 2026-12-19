@@ -359,7 +359,7 @@ static void learn( void )
 	for( int i = 0; i < rad; i++ )
 		radpower[i] = alpha * ((( rad * rad - i * i ) * radbias ) / ( rad * rad ));
 
-	if( delta <= 0 ) return;
+	if( delta <= 0 ) delta = 1; // less pixels than cycles
 
 	if(( lengthcount % prime1 ) != 0 )
 	{
@@ -425,7 +425,8 @@ rgbdata_t *Image_Quantize( rgbdata_t *pic )
 	// allocate 8-bit buffer
 	image.tempbuffer = Mem_Realloc( host.imagepool, image.tempbuffer, image.size );
 
-	initnet( pic->buffer, pic->size, 10 );
+	// small images have too few pixels to skip any: the network stayed the grey ramp it starts as
+	initnet( pic->buffer, pic->size, image.size < ncycles * 10 ? 1 : 10 );
 	learn();
 	unbiasnet();
 
