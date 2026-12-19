@@ -17,6 +17,7 @@ GNU General Public License for more details.
 #include "common.h"
 #include "client.h"
 #if XASH_PSP
+#include "platform/psp/heap_psp.h"
 #include <malloc.h>
 #endif
 #include "sound.h"
@@ -313,7 +314,7 @@ static void DLY_Free( dly_t *dly )
 	if( dly->lpdelayline )
 	{
 #if XASH_PSP
-		free( dly->lpdelayline );
+		PSP_MemFree( dly->lpdelayline ); // either heap
 #else
 		Mem_Free( dly->lpdelayline );
 #endif
@@ -358,8 +359,11 @@ static void DLY_Init( dly_t *cur, float delay )
 
 		cur->lpdelayline = (int *)memalign( 64, size );
 		if( !cur->lpdelayline )
-			Sys_Error( "%s: out of memory\n", __func__ );
-		memset( cur->lpdelayline, 0, size );
+			cur->lpdelayline = (int *)PSP_MapMemalign( 64, size );
+		// no echo until the next change of the room then, this is in the mixer
+		if( cur->lpdelayline )
+			memset( cur->lpdelayline, 0, size );
+		else Con_Reportf( S_ERROR "%s: no memory, the room effect is off\n", __func__ );
 	}
 #else
 	cur->lpdelayline = (int *)Mem_Calloc( sndpool, cur->cdelaysamplesmax * sizeof( int ));
@@ -754,7 +758,7 @@ static void RVB_DoReverb( portable_samplepair_t *paint, int count )
 	dly_t *dly1 = &reverbdly[0];
 	dly_t *dly2 = &reverbdly[1];
 
-	if( !dly1->lpdelayline )
+	if( !dly1->lpdelayline || !dly2->lpdelayline )
 		return;
 
 	for( ; count; count--, paint++ )
