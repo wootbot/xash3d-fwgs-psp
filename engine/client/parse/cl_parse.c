@@ -1906,34 +1906,41 @@ static void CL_ParseVoiceData( sizebuf_t *msg, connprotocol_t proto )
 	int size, idx, frames = 0;
 	byte received[VOICE_MAX_DATA_SIZE];
 
+	// read the whole message before it can be dropped: what is left of it would
+	// be parsed as commands
 	idx = MSG_ReadByte( msg ) + 1;
-
-	if ( idx <= 0 || idx > cl.maxclients )
-		return;
-
-	// must notify client.dll about server ack'ing our local client voice data
-	if( idx == cl.playernum + 1 )
-		Voice_LoopbackAck();
 
 	if( proto == PROTO_GOLDSRC )
 	{
-		size = MSG_ReadShort( msg );
+		size = MSG_ReadWord( msg );
 		if( size > VOICE_MAX_GS_DATA_SIZE )
 		{
 			Con_Printf( S_ERROR "Voice data size is too large: %d bytes (max: %d)\n", size, VOICE_MAX_GS_DATA_SIZE );
+			MSG_SeekToBit( msg, size << 3, SEEK_CUR );
 			return;
 		}
 	}
 	else
 	{
 		frames = MSG_ReadByte( msg );
-		size = MSG_ReadShort( msg );
+		size = MSG_ReadWord( msg );
 		if( size > VOICE_MAX_DATA_SIZE )
 		{
 			Con_Printf( S_ERROR "Voice data size is too large: %d bytes (max: %d)\n", size, VOICE_MAX_DATA_SIZE );
+			MSG_SeekToBit( msg, size << 3, SEEK_CUR );
 			return;
 		}
 	}
+
+	if( idx > cl.maxclients )
+	{
+		MSG_SeekToBit( msg, size << 3, SEEK_CUR );
+		return;
+	}
+
+	// must notify client.dll about server ack'ing our local client voice data
+	if( idx == cl.playernum + 1 )
+		Voice_LoopbackAck();
 
 	size = Q_min( size, sizeof( received ));
 
