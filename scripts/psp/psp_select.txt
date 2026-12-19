@@ -15,6 +15,6 @@ Right : Drop ammo : dropammo
 Triangle : Command Menu : +commandmenu
 Circle : Spray Logo : impulse 201
 Square : Chat : messagemode
-Cross : Thirdperson : .thirdperson
+Cross : Skip : .skip
 
 Start : Main menu : togglemenu
