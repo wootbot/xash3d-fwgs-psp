@@ -2517,7 +2517,12 @@ void Con_DrawConsole( void )
 		break;
 	}
 
+#if XASH_PSP
+	// the font has two empty rows at the top: a pixel from the edge of the small screen
+	if( !Con_Visible( )) SCR_DrawFPS( -1 );
+#else
 	if( !Con_Visible( )) SCR_DrawFPS( 4 );
+#endif
 }
 
 /*
