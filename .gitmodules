@@ -70,3 +70,9 @@
 	path = 3rdparty/opengnm-psbc/Vulkan-Headers
 	url = https://github.com/KhronosGroup/Vulkan-Headers
 	update = none
+[submodule "SevenKewp_psp"]
+	path = SevenKewp_psp
+	url = https://github.com/wootbot/SevenKewp.git
+	branch = psp
+	update = none
+	ignore = dirty

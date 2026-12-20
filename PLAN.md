@@ -121,7 +121,7 @@ Frame budget at 60 fps (16.7 ms) for the ceiling scene, roughly:
 
 ---
 
-## SevenKewp client (`SevenKewp_psp/`, its own git repo: branch `psp` on top of upstream `stable`)
+## SevenKewp client (`SevenKewp_psp/`, a submodule: branch `psp` on top of upstream `stable`)
 
 - [x] wootguy/SevenKewp's client ported (`stable` branch), chosen in the menu (Options > Game client,
       `psp_setclient`, saved in `psp_client.txt`; a client that crashes at startup falls back to HL's).
